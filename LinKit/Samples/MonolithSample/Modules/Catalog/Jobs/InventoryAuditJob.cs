@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 namespace MonolithSample.Modules.Catalog.Jobs;
 
 [BackgroundJob("InventoryAuditJob")]
+[ApplyBehavior(typeof(MonolithSample.Behaviors.SpecificGlobalProbeBehavior<,>))]
 public class InventoryAuditJobCommand : BackgroundJobCommand { }
 
 [CqrsHandler]

@@ -2,6 +2,7 @@ using LinKit.Caching;
 using LinKit.Core.Cqrs;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using MonolithSample.Behaviors;
 using MonolithSample.Generated;
 using MonolithSample.Modules.Catalog.Commands;
 using MonolithSample.Modules.Catalog.Jobs;
@@ -54,6 +55,85 @@ public sealed class CqrsDirectDispatchTests
     }
 
     [Fact]
+    public async Task BehaviorTargetingBaseClass_IsGeneratedIntoPipeline_ForDerivedRequest()
+    {
+        await using var sp = CreateTestServiceProvider();
+        using var scope = sp.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+
+        // BackgroundJobTrackingBehavior targets BackgroundJobCommand (a base class), so it only reaches the
+        // pipeline of requests that derive from it. A behavior targeting a class was silently dropped before,
+        // which is why a job correlation behavior never ran.
+        await mediator.SendAsync(new InventoryAuditJobCommand { ExecutionId = "test-execution" });
+
+        var tracker = scope.ServiceProvider.GetRequiredService<BackgroundJobExecutionTracker>();
+        Assert.Equal(1, tracker.ExecutionCount);
+        Assert.Equal("test-execution", tracker.LastExecutionId);
+    }
+
+    [Fact]
+    public async Task BehaviorTargetingBaseClass_DoesNotRunForUnrelatedRequest()
+    {
+        await using var sp = CreateTestServiceProvider();
+        using var scope = sp.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+
+        await mediator.SendAsync(new CreateProductCommand("Keyboard", 100m, 10m, 5));
+
+        var tracker = scope.ServiceProvider.GetRequiredService<BackgroundJobExecutionTracker>();
+        Assert.Equal(0, tracker.ExecutionCount);
+    }
+
+    [Fact]
+    public async Task BehaviorWithMultipleTargets_RunsOnceForEachMatchingRequest()
+    {
+        await using var sp = CreateTestServiceProvider();
+        using var scope = sp.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+
+        await mediator.SendAsync(new InventoryAuditJobCommand());
+        _ = await mediator.QueryAsync(new GetProductByIdQuery(Guid.NewGuid()));
+
+        var probe = scope.ServiceProvider.GetRequiredService<MultiTargetPipelineProbe>();
+        Assert.Equal(
+            new[] { typeof(InventoryAuditJobCommand), typeof(GetProductByIdQuery) },
+            probe.RequestTypes
+        );
+    }
+
+    [Fact]
+    public async Task BehaviorWithMultipleMatchingTargets_UsesLowestOrder()
+    {
+        await using var sp = CreateTestServiceProvider();
+        using var scope = sp.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+
+        await mediator.SendAsync(new InventoryAuditJobCommand());
+
+        var probe = scope.ServiceProvider.GetRequiredService<MultiTargetPipelineProbe>();
+        Assert.Equal(
+            new[] { "multi-target", "single-target", "specific-global" },
+            probe.BehaviorOrder
+        );
+        Assert.Equal(1, probe.BehaviorOrder.Count(name => name == "specific-global"));
+    }
+
+    [Fact]
+    public async Task ClosedGenericBehaviorTarget_MatchesOnlyTheConfiguredResponseType()
+    {
+        await using var sp = CreateTestServiceProvider();
+        using var scope = sp.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+
+        _ = await mediator.SendAsync(new CreateProductCommand("Keyboard", 100m, 10m, 5));
+        _ = await mediator.QueryAsync(new GetProductByIdQuery(Guid.NewGuid()));
+        await mediator.SendAsync(new InventoryAuditJobCommand());
+
+        var probe = scope.ServiceProvider.GetRequiredService<ClosedGenericPipelineProbe>();
+        Assert.Equal(1, probe.ExecutionCount);
+    }
+
+    [Fact]
     public async Task DirectExtension_QueryAsync_ExecutesHandlerAndPipeline()
     {
         await using var sp = CreateTestServiceProvider();
@@ -99,7 +179,8 @@ public sealed class CqrsDirectDispatchTests
         await mediator.SendAsync(polymorphicVoid);
 
         var queryId = Guid.NewGuid();
-        IQuery<MonolithSample.Modules.Catalog.Models.ProductDto> polymorphicQuery = new GetProductByIdQuery(queryId);
+        IQuery<MonolithSample.Modules.Catalog.Models.ProductDto> polymorphicQuery =
+            new GetProductByIdQuery(queryId);
         var dto = await mediator.QueryAsync(polymorphicQuery);
         Assert.Equal(queryId, dto.Id);
     }
@@ -113,7 +194,9 @@ public sealed class CqrsDirectDispatchTests
         var wrappedMediator = new TrackingMediatorDecorator(innerMediator);
 
         // Calling direct extension on a custom IMediator decorator falls back cleanly to interface call
-        var result = await wrappedMediator.SendAsync(new CreateProductCommand("Monitor", 300m, 0m, 2));
+        var result = await wrappedMediator.SendAsync(
+            new CreateProductCommand("Monitor", 300m, 0m, 2)
+        );
 
         Assert.NotEqual(Guid.Empty, result);
         Assert.Equal(1, wrappedMediator.SendWithResultCount);
@@ -123,20 +206,31 @@ public sealed class CqrsDirectDispatchTests
     {
         public int SendWithResultCount { get; private set; }
 
-        public Task DispatchAsync(ICommand command, CancellationToken cancellationToken = default)
-            => inner.DispatchAsync(command, cancellationToken);
+        public Task DispatchAsync(
+            ICommand command,
+            CancellationToken cancellationToken = default
+        ) => inner.DispatchAsync(command, cancellationToken);
 
-        public Task<TResponse> DispatchAsync<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default)
+        public Task<TResponse> DispatchAsync<TResponse>(
+            ICommand<TResponse> command,
+            CancellationToken cancellationToken = default
+        )
         {
             SendWithResultCount++;
             return inner.DispatchAsync(command, cancellationToken);
         }
 
-        public Task<TResponse> DispatchQueryAsync<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
-            => inner.DispatchQueryAsync(query, cancellationToken);
+        public Task<TResponse> DispatchQueryAsync<TResponse>(
+            IQuery<TResponse> query,
+            CancellationToken cancellationToken = default
+        ) => inner.DispatchQueryAsync(query, cancellationToken);
 
-        public Task DispatchNotificationAsync<TNotification>(TNotification notification, PublishStrategy strategy = PublishStrategy.Sequential, CancellationToken ct = default)
-            where TNotification : INotification
-            => inner.DispatchNotificationAsync(notification, strategy, ct);
+        public Task DispatchNotificationAsync<TNotification>(
+            TNotification notification,
+            PublishStrategy strategy = PublishStrategy.Sequential,
+            CancellationToken ct = default
+        )
+            where TNotification : INotification =>
+            inner.DispatchNotificationAsync(notification, strategy, ct);
     }
 }

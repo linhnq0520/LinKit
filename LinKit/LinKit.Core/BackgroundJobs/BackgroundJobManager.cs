@@ -16,8 +16,11 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
     private readonly IOptionsMonitor<BackgroundJobConfig> _monitor;
     private readonly IServiceProvider _sp;
     private readonly ILogger<BackgroundJobManager>? _logger;
-    private readonly Dictionary<string, JobRunner> _jobs = [];
+    private readonly IDisposable? _changeSubscription;
+    private readonly Dictionary<string, JobRunner> _jobs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<Task> _stoppingTasks = [];
     private readonly object _lock = new();
+    private bool _stopped;
 
     /// <summary>
     /// Initializes the manager and subscribes to configuration changes.
@@ -29,7 +32,7 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
         _monitor = monitor;
         _sp = sp;
         _logger = sp.GetService<ILogger<BackgroundJobManager>>();
-        _monitor.OnChange(OnConfigChanged);
+        _changeSubscription = _monitor.OnChange(OnConfigChanged);
     }
 
     /// <summary>
@@ -39,28 +42,43 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
     /// <returns>A completed task; runners run in the background.</returns>
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         _logger?.LogInformation("BackgroundJobManager is starting.");
         LoadOrUpdateJobs(_monitor.CurrentValue);
         return Task.CompletedTask;
     }
 
     /// <summary>
-    /// Stops every runner, waiting up to five seconds for each one to observe cancellation.
+    /// Stops every runner and waits for active executions, up to each runner's five-second shutdown timeout.
     /// </summary>
     /// <param name="cancellationToken">Host shutdown token.</param>
-    /// <returns>A completed task.</returns>
-    public Task StopAsync(CancellationToken cancellationToken)
+    /// <returns>A task that completes when all runners finish or reach their shutdown timeout.</returns>
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
         _logger?.LogInformation("BackgroundJobManager is stopping. Stopping all running jobs.");
+        JobRunner[] runners;
+        Task[] stoppingTasks;
         lock (_lock)
         {
-            foreach (JobRunner job in _jobs.Values.ToList())
-            {
-                job.Stop();
-            }
+            if (_stopped)
+                return;
+
+            _stopped = true;
+            _changeSubscription?.Dispose();
+            runners = _jobs.Values.ToArray();
             _jobs.Clear();
+            stoppingTasks = _stoppingTasks.ToArray();
         }
-        return Task.CompletedTask;
+
+        IEnumerable<Task> awaitedStoppingTasks = cancellationToken.CanBeCanceled
+            ? stoppingTasks.Select(task => task.WaitAsync(cancellationToken))
+            : stoppingTasks;
+
+        await Task.WhenAll(
+            awaitedStoppingTasks.Concat(
+                runners.Select(runner => runner.StopAsync(cancellationToken))
+            )
+        );
     }
 
     /// <inheritdoc />
@@ -117,8 +135,12 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
 
     private void LoadOrUpdateJobs(BackgroundJobConfig config)
     {
+        var runnersToStop = new List<(JobRunner Runner, TaskCompletionSource Completion)>();
         lock (_lock)
         {
+            if (_stopped)
+                return;
+
             var activeJobsFromConfig = new Dictionary<string, JobConfig>(
                 StringComparer.OrdinalIgnoreCase
             );
@@ -138,7 +160,7 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
                     );
                     if (_jobs.TryGetValue(jobName, out var runnerToStop))
                     {
-                        runnerToStop.Stop();
+                        QueueRunnerStop(runnerToStop, runnersToStop);
                         _jobs.Remove(jobName);
                     }
                 }
@@ -154,7 +176,7 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
                             "Restarting job {Job} due to configuration change.",
                             newJobConfig.Name
                         );
-                        existingRunner.Stop();
+                        QueueRunnerStop(existingRunner, runnersToStop);
 
                         var newRunner = new JobRunner(newJobConfig, _sp);
                         _jobs[newJobConfig.Name] = newRunner;
@@ -172,6 +194,37 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
                     newRunner.Start();
                 }
             }
+        }
+
+        foreach (var (runner, completion) in runnersToStop)
+            _ = StopRunnerAsync(runner, completion);
+    }
+
+    private void QueueRunnerStop(
+        JobRunner runner,
+        ICollection<(JobRunner Runner, TaskCompletionSource Completion)> runnersToStop
+    )
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _stoppingTasks.Add(completion.Task);
+        runnersToStop.Add((runner, completion));
+    }
+
+    private async Task StopRunnerAsync(JobRunner runner, TaskCompletionSource completion)
+    {
+        try
+        {
+            await runner.StopAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Error stopping reconfigured job {Job}.", runner.CurrentConfig.Name);
+        }
+        finally
+        {
+            completion.TrySetResult();
+            lock (_lock)
+                _stoppingTasks.Remove(completion.Task);
         }
     }
 }

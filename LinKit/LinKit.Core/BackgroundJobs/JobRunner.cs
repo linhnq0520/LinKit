@@ -15,7 +15,11 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
     private readonly IServiceProvider _serviceProvider = sp;
     private readonly ILogger<JobRunner>? _logger = sp.GetService<ILogger<JobRunner>>();
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _lifecycleLock = new();
+    private readonly object _executionLock = new();
+    private readonly HashSet<Task> _executionTasks = [];
     private Task? _runnerTask;
+    private Task? _stopTask;
     private SemaphoreSlim? _parallelLimiter;
 
     /// <summary>
@@ -25,33 +29,129 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
     public JobConfig CurrentConfig { get; } = config;
 
     /// <summary>
-    /// Starts the scheduling loop. Calling it twice without <see cref="Stop"/> creates a second loop, so only the manager
-    /// should call it.
+    /// Starts the scheduling loop. A runner instance is single-use; only its owning manager should start it.
     /// </summary>
     public void Start()
     {
-        _parallelLimiter = new SemaphoreSlim(CurrentConfig.MaxParallel);
-        _runnerTask = Task.Run(RunAsync);
+        lock (_lifecycleLock)
+        {
+            if (_runnerTask is not null || _stopTask is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Job [{CurrentConfig.Name}] can only be started once."
+                );
+            }
+
+            _parallelLimiter = new SemaphoreSlim(Math.Max(1, CurrentConfig.MaxParallel));
+            _runnerTask = Task.Run(RunAsync);
+        }
     }
 
     /// <summary>
-    /// Cancels the scheduling loop and waits up to five seconds for the current iteration to finish, then releases the
-    /// concurrency limiter. Safe to call when the runner has already stopped.
+    /// Cancels the scheduling loop and waits up to five seconds for active executions to finish. Safe to call more than
+    /// once.
     /// </summary>
     public void Stop()
     {
-        _cts.Cancel();
+        StopAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Cancels the scheduling loop and waits up to five seconds for active executions to finish.
+    /// </summary>
+    /// <param name="cancellationToken">Token that can cancel the wait for shutdown.</param>
+    public Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        Task stopTask;
+        lock (_lifecycleLock)
+        {
+            stopTask = _stopTask ??= StopCoreAsync();
+        }
+
+        return cancellationToken.CanBeCanceled
+            ? stopTask.WaitAsync(cancellationToken)
+            : stopTask;
+    }
+
+    private async Task StopCoreAsync()
+    {
         try
         {
-            _runnerTask?.Wait(TimeSpan.FromSeconds(5));
+            _cts.Cancel();
         }
-        catch (AggregateException ex) when (ex.InnerException is TaskCanceledException) { }
-        catch (OperationCanceledException) { }
+        catch (AggregateException ex)
+        {
+            _logger?.LogError(ex, "One or more cancellation callbacks failed for job {Job}.", CurrentConfig.Name);
+        }
+
+        Task completion = CompleteStopAsync();
+        try
+        {
+            await completion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            _logger?.LogWarning(
+                "Job [{Job}] did not stop within five seconds; its resources will be released when active executions finish.",
+                CurrentConfig.Name
+            );
+        }
         finally
         {
-            _cts.Dispose();
+            if (completion.IsCompleted)
+            {
+                DisposeResources();
+            }
+            else
+            {
+                _ = DisposeResourcesWhenStoppedAsync(completion);
+            }
+        }
+    }
+
+    private async Task CompleteStopAsync()
+    {
+        if (_runnerTask is not null)
+        {
+            try
+            {
+                await _runnerTask.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Error stopping the scheduling loop for job {Job}.", CurrentConfig.Name);
+            }
+        }
+
+        Task[] executions;
+        lock (_executionLock)
+        {
+            executions = _executionTasks.ToArray();
+        }
+
+        try
+        {
+            await Task.WhenAll(executions).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Error waiting for active executions of job {Job}.", CurrentConfig.Name);
+        }
+    }
+
+    private async Task DisposeResourcesWhenStoppedAsync(Task completion)
+    {
+        await completion.ConfigureAwait(false);
+        DisposeResources();
+    }
+
+    private void DisposeResources()
+    {
+        lock (_lifecycleLock)
+        {
             _parallelLimiter?.Dispose();
             _parallelLimiter = null;
+            _cts.Dispose();
         }
     }
 
@@ -68,19 +168,40 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
         CancellationToken cancellationToken = default
     )
     {
-        if (_parallelLimiter == null)
+        CancellationTokenSource linked;
+        Task execution;
+        lock (_lifecycleLock)
         {
-            throw new InvalidOperationException(
-                $"Job [{CurrentConfig.Name}] is not running and cannot be triggered."
+            if (_parallelLimiter == null || _stopTask is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Job [{CurrentConfig.Name}] is not running and cannot be triggered."
+                );
+            }
+
+            linked = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _cts.Token
+            );
+            execution = TrackExecution(() =>
+                ExecuteManualJobAsync(embeddedDataOverride, linked.Token)
             );
         }
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _cts.Token
-        );
+        using (linked)
+        {
+            await execution;
+        }
+    }
 
-        await _parallelLimiter.WaitAsync(linked.Token);
+    private async Task ExecuteManualJobAsync(string? embeddedDataOverride, CancellationToken token)
+    {
+        SemaphoreSlim limiter = _parallelLimiter
+            ?? throw new InvalidOperationException(
+                $"Job [{CurrentConfig.Name}] is not running and cannot be triggered."
+            );
+
+        await limiter.WaitAsync(token);
         try
         {
             string embeddedData = embeddedDataOverride ?? CurrentConfig.EmbeddedData;
@@ -89,18 +210,18 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
                 CurrentConfig,
                 embeddedData,
                 _serviceProvider,
-                linked.Token,
+                token,
                 _logger,
                 executionId
             );
         }
         finally
         {
-            _parallelLimiter.Release();
+            limiter.Release();
         }
     }
 
-    private Task ExecuteJobLogicAsync()
+    private async Task ExecuteJobLogicAsync()
     {
         string executionId = Guid.NewGuid().ToString("N");
         _logger?.LogDebug(
@@ -109,15 +230,49 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
             executionId
         );
 
-        return BackgroundJobExecution.ExecuteAsync(
-            CurrentConfig,
-            CurrentConfig.EmbeddedData,
-            _serviceProvider,
-            _cts.Token,
-            _logger,
-            executionId,
-            onComplete: () => _parallelLimiter?.Release()
+        try
+        {
+            await BackgroundJobExecution.ExecuteAsync(
+                CurrentConfig,
+                CurrentConfig.EmbeddedData,
+                _serviceProvider,
+                _cts.Token,
+                _logger,
+                executionId
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Error executing scheduled job {Job}.", CurrentConfig.Name);
+        }
+        finally
+        {
+            _parallelLimiter?.Release();
+        }
+    }
+
+    private Task TrackExecution(Func<Task> execute)
+    {
+        Task task = execute();
+        lock (_executionLock)
+        {
+            _executionTasks.Add(task);
+        }
+
+        _ = task.ContinueWith(
+            completed =>
+            {
+                lock (_executionLock)
+                {
+                    _executionTasks.Remove(completed);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
         );
+
+        return task;
     }
 
     private async Task RunAsync()
@@ -137,7 +292,7 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
             try
             {
                 await _parallelLimiter!.WaitAsync(_cts.Token);
-                _ = Task.Run(ExecuteJobLogicAsync, _cts.Token);
+                _ = TrackExecution(() => Task.Run(ExecuteJobLogicAsync));
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -191,7 +346,7 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
             try
             {
                 await _parallelLimiter!.WaitAsync(_cts.Token);
-                _ = Task.Run(ExecuteJobLogicAsync, _cts.Token);
+                _ = TrackExecution(() => Task.Run(ExecuteJobLogicAsync));
             }
             catch (OperationCanceledException)
             {
@@ -204,7 +359,14 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
                     "Error scheduling job execution for {Job}",
                     CurrentConfig.Name
                 );
-                await Task.Delay(TimeSpan.FromSeconds(30), _cts.Token);
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), _cts.Token);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                    break;
+                }
             }
         }
 

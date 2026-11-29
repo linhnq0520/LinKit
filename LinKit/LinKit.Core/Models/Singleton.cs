@@ -1,4 +1,6 @@
-﻿namespace LinKit.Core.Models;
+﻿using System.Threading;
+
+namespace LinKit.Core.Models;
 
 /// <summary>
 /// Process-wide holder for a single instance of <typeparamref name="T"/>, for cases where constructor injection is not
@@ -10,7 +12,6 @@ public sealed class Singleton<T>
     where T : class
 {
     private static T? _instance;
-    private static readonly object _lock = new();
 
     /// <summary>
     /// Gets the instance previously supplied to <see cref="SetInstance"/>.
@@ -20,14 +21,15 @@ public sealed class Singleton<T>
     {
         get
         {
-            if (_instance is null)
+            T? instance = Volatile.Read(ref _instance);
+            if (instance is null)
             {
                 throw new InvalidOperationException(
                     $"{typeof(T).Name} has not been set for the Singleton."
                 );
             }
 
-            return _instance;
+            return instance;
         }
     }
 
@@ -44,16 +46,11 @@ public sealed class Singleton<T>
             throw new ArgumentNullException(nameof(instance), "Instance cannot be null.");
         }
 
-        lock (_lock)
+        if (Interlocked.CompareExchange(ref _instance, instance, null) is not null)
         {
-            if (_instance is not null)
-            {
-                throw new InvalidOperationException(
-                    $"{typeof(T).Name} has already been set. A Singleton can only be set once."
-                );
-            }
-
-            _instance = instance;
+            throw new InvalidOperationException(
+                $"{typeof(T).Name} has already been set. A Singleton can only be set once."
+            );
         }
     }
 }

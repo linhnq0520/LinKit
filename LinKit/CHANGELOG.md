@@ -7,13 +7,75 @@ stays the `<Version>` element in each package's `.csproj`; this file records wha
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 4.1.1 - 2026-11-28
 
-No package-visible API changes yet. The entries below describe how the packages are built and
-verified, which is why they matter to consumers.
+Patch release for the CQRS pipeline generator. `LinKit.Core` packs the generator, so the fix ships
+there; both `LinKit.Engine.*` bundles take the same version because they always track `LinKit.Core`.
+
+### Fixed
+
+- `[CqrsBehavior]` silently ignored a target that was a **base class** of the request. The generated
+  marker set held only the request type and `ITypeSymbol.AllInterfaces`, which never contains base
+  classes, so `[CqrsBehavior(typeof(BackgroundJobCommand))]` was neither registered in DI nor woven
+  into the generated pipeline. The failure was silent by design of the fast path: the affected request
+  compiled and ran through the zero-behavior `HandleVoidRequest`, with no diagnostic and no log. The
+  generator now walks the inheritance chain, so class targets resolve for every derived request, and a
+  generic constraint that names a base class (`where TRequest : BackgroundJobCommand`) matches too.
+  Interface targets, `typeof(object)`/`typeof(IRequest<>)` targets and the generated execution order
+  are unchanged.
+- `[CqrsBehavior]` allowed multiple attributes but only the first target was read by the generator.
+  The generator now collects every target; overlapping targets for the same behavior are de-duplicated
+  per request and use the lowest matching `Order`.
+- Behavior applicability now compares Roslyn type symbols, so closed generic targets and generic
+  constraints distinguish their type arguments instead of matching only by cleaned type names. Open
+  generic targets remain supported, and behavior ordering is deterministic when `Order` values tie.
+- `MonolithSample` declares `BackgroundJobTrackingBehavior` against `BackgroundJobCommand`, and the
+  CQRS test suite now asserts both directions: the behavior runs for a derived job command and stays
+  out of an unrelated command. That pair is the regression guard for the fix above.
+- Background-job runners now clamp `MaxParallel` to at least one, track scheduled and manual executions,
+  await active work during shutdown, and defer resource disposal until that work completes. Manager
+  job lookup is case-insensitive and its configuration-change subscription is disposed on shutdown.
+  Shutdown wait cancellation no longer poisons the cached stop task, configuration reload stops runners
+  asynchronously outside the manager lock, retry-delay cancellation exits cleanly, and execution scopes
+  asynchronously dispose services that implement only `IAsyncDisposable`.
+- The scheduler now chooses the first occurrence of an ambiguous daylight-saving time. Core diagnostics
+  correctly classify generic commands and measure durations without allocating a `Stopwatch` object;
+  command classification is cached per closed tracing behavior type.
+- Message-consume scopes now dispose every interceptor in reverse order even when a disposer fails, and
+  their composite handle is idempotent. `Singleton<T>` now safely publishes its set-once instance to
+  concurrent readers.
+- Validation result and exception factories now reject null validation inputs instead of creating failed
+  results with empty error collections.
+
+## 4.1.0 - 2026-11-21
+
+The release that introduces the bundle packages below. No existing package changed its public API;
+`LinKit.Core` is republished at 4.1.0 only so that a bundle version always names a `LinKit.Core`
+version from the same release. The entries describe how the packages are built and verified, which is
+why they matter to consumers.
 
 ### Added
 
+- `LinKit.Engine.Monolith` and `LinKit.Engine.Microservice`, two dependency bundles that install the
+  whole stack with one `PackageReference`. They contain no code; their only contract is the
+  dependency list, which is generated from each child package's own version at pack time, so a
+  bundle can never pin a stale version. The two differ by `LinKit.Grpc` only.
+- Both bundles ship a `buildTransitive` guard, diagnostic `LINKITENGINE001`, that warns when a project
+  references the bundle and one of the packages in its profile directly. Excluded broker clients are
+  allowed alongside a bundle. A direct reference overrides the
+  version the bundle supplies, which is the usual origin of an NU1605 package downgrade error, and
+  that error never names the bundle. The guard is a warning, not an error, because deliberately
+  taking one child package ahead of the next release line is legitimate; set
+  `LinKitEngineGuardEnabled=false` to silence it.
+- Release policy documented in `publish.md`: when any package takes a breaking major bump,
+  `LinKit.Core` and both bundles take a major bump with it. Otherwise a consumer pinned to a bundle
+  patch could receive a breaking child major through what reads as a routine upgrade.
+- Broker clients are deliberately absent from both bundles. `LinKit.Messaging.Kafka` and
+  `LinKit.Messaging.RabbitMQ` are added explicitly by the process that publishes, because a bundle
+  that picked one would force that broker's native dependencies on every consumer.
+- The bundle versions track `LinKit.Core` exactly, and the release and CI workflows now fail if a
+  bundle's dependency list or version drifts from its profile, since neither shows up as a build or
+  restore error.
 - SourceLink metadata (`PublishRepositoryUrl`, `EmbedUntrackedSources`) is embedded in every
   package, so stepping into `LinKit.*` from a project that consumed the `.nupkg` opens the real
   source file instead of decompiled IL. The provider is a `PrivateAssets="all"` build dependency

@@ -144,13 +144,15 @@ _Note: You can still use `[CqrsHandler]` or `[CqrsBehavior]` on individual class
 
 #### Step 3: Advanced Pipeline Behaviors
 
-LinKit's pipeline is generated at compile-time using a **Clean Name matching engine**. This means a behavior targeting `ICommand` will automatically match both `ICommand` and `ICommand<TResponse>`.
+LinKit's pipeline is generated at compile time using Roslyn type symbols. A target may be the request type itself, any interface it implements (including one inherited from a base class), any base class it derives from, or `typeof(object)` for every request. Open generic targets such as `typeof(IRequest<>)` match all constructed forms; closed targets such as `typeof(IRequest<Guid>)` match only that exact response type. A behavior targeting `ICommand` also matches `ICommand<TResponse>`.
+
+A behavior class may have multiple `[CqrsBehavior]` attributes to target several request families. If multiple targets match the same request, the behavior is included only once, using the lowest matching `Order`.
 
 _(Tip: If your behaviors are located in external assemblies, just ensure their assembly marker is included in your `[CqrsContext]` as shown in Step 2. LinKit will find them automatically!)_
 
 ##### A. Global & Contract Behaviors (`[CqrsBehavior]`)
 
-Use this for cross-cutting concerns. You can target a specific marker interface or use `typeof(object)` for a truly global behavior.
+Use this for cross-cutting concerns. You can target a specific marker interface, a base class, or use `typeof(object)` for a truly global behavior.
 
 ```csharp
 // 1. Truly Global Behavior (Runs for EVERYTHING: Commands and Queries)
@@ -165,6 +167,19 @@ public class LoggingBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, 
 public class TransactionBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : ICommand<TResponse>
 { ... }
+
+// 3. Base-class Behavior (Runs for every request deriving from the target class)
+// The generator walks the inheritance chain, so one behavior covers a whole family of
+// requests (every background job command, for example) without [ApplyBehavior] on each one.
+[CqrsBehavior(typeof(BackgroundJobCommand), Order = -100)]
+public class JobCorrelationBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+    where TRequest : IRequest<TResponse>
+{
+    // Behaviors are generated for every applicable request type, so check the runtime type
+    // before applying job-only logic; HTTP commands pass straight through.
+    public Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken ct)
+        => request is BackgroundJobCommand ? Run(request, next, ct) : next();
+}
 ```
 
 ##### B. Specific Behaviors (`[ApplyBehavior]`)
@@ -684,13 +699,13 @@ Below is a detailed description of each property available in the job configurat
 | `IsLogHistory`        | `bool`          | Optional. If `true`, the job's execution history (start time, end time, success status, and errors) will be logged. Defaults to `false`.                                                          |
 | `RunOnStart`          | `bool`          | If `true`, the job will execute once immediately upon application start (or when the job is activated via config change), and then follow its regular schedule. Defaults to `false`.              |
 | `ScheduleType`        | `string`        | **Required.** The scheduling mode. Can be one of four values: `Interval`, `Daily`, `Weekly`, `Monthly`.                                                                                           |
-| `TimeIntervalSeconds` | `int`           | Used only when `ScheduleType` is `Interval`. Defines the number of seconds to wait between each job execution.                                                                                    |
+| `TimeIntervalSeconds` | `double`        | Used only when `ScheduleType` is `Interval`. Defines the number of seconds to wait between each job execution.                                                                                    |
 | `TimeZoneId`          | `string`        | Optional. Preferred timezone identifier (for example: `SE Asia Standard Time`, `Asia/Ho_Chi_Minh`). If valid, this takes precedence.                                                              |
 | `UtcOffsetHours`      | `double`        | Optional fallback when `TimeZoneId` is not set/invalid. Supports values like `7`, `-7`, `5.5`. Valid range is `-14` to `+14`.                                                                     |
-| `TimeOfDay`           | `string`        | Used for `Daily`, `Weekly`, and `Monthly` schedules. Defines local run time in the resolved timezone (`TimeZoneId` -> `UtcOffsetHours` -> UTC). Format: `"HH:mm:ss"`.                             |
-| `DayOfWeek`           | `string`        | Used only when `ScheduleType` is `Weekly`. The day of the week to run the job. Examples: `"Monday"`, `"Tuesday"`, etc.                                                                            |
-| `DayOfMonth`          | `int`           | Used only when `ScheduleType` is `Monthly`. The day of the month to run (1-31). **Special Value:** Use a large number (e.g., `99`) to signify the **last day** of the current month.              |
-| `MaxParallel`         | `int`           | The maximum number of instances of this job that can run concurrently. Defaults to `1`. Useful for long-running jobs to prevent overlap.                                                          |
+| `TimeOfDay`           | `string`        | Used for `Daily`, `Weekly`, and `Monthly` schedules. Defines local run time in the resolved timezone (`TimeZoneId` -> `UtcOffsetHours` -> UTC). Format: `"HH:mm:ss"`. Invalid values retry after five minutes. |
+| `DayOfWeek`           | `string`        | Used only when `ScheduleType` is `Weekly`. The day of the week to run the job. Examples: `"Monday"`, `"Tuesday"`, etc. A missing value retries after five minutes.                                 |
+| `DayOfMonth`          | `int`           | Used only when `ScheduleType` is `Monthly`. The day of the month to run (1-31). Use `-1` for the last day of the month; values past a month's length are clamped to its last day.                 |
+| `MaxParallel`         | `int`           | The maximum number of instances of this job that can run concurrently. Defaults to `1`; values below `1` are treated as `1`. Useful for long-running jobs to prevent overlap.                     |
 | `EmbeddedData`        | `string` (JSON) | An optional string value that is passed directly to the EmbeddedData property of your command. This can be a simple string, a JSON object, or any other format you wish to parse in your handler. |
 
 > **Note:** `ExecutionId` is **not** a configuration property. LinKit generates a new 32-character identifier for every execution, sets it on `BackgroundJobCommand.ExecutionId` before invoking your handler, and exposes the same value via `JobExecutionContextAccessor.CurrentExecutionId` for the duration of the run.

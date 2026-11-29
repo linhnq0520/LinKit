@@ -129,6 +129,9 @@ public static class W3CTraceContext
 public class TracingPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
+    private static readonly bool IsCommand =
+        typeof(ICommand<TResponse>).IsAssignableFrom(typeof(TRequest));
+
     /// <summary>
     /// Starts the span, invokes <paramref name="next"/> and records the outcome.
     /// </summary>
@@ -151,10 +154,10 @@ public class TracingPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TR
         activity?.SetTag("linkit.request.type", typeof(TRequest).FullName);
         activity?.SetTag(
             "linkit.request.is_command",
-            typeof(ICommand).IsAssignableFrom(typeof(TRequest))
+            IsCommand
         );
 
-        var sw = Stopwatch.StartNew();
+        long startTimestamp = Stopwatch.GetTimestamp();
         try
         {
             var response = await next();
@@ -178,15 +181,15 @@ public class TracingPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TR
         }
         finally
         {
-            sw.Stop();
             LinKitDiagnostics.RequestExecutionCounter.Add(
                 1,
                 new KeyValuePair<string, object?>("request", requestName)
             );
             LinKitDiagnostics.RequestExecutionDuration.Record(
-                sw.Elapsed.TotalMilliseconds,
+                Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
                 new KeyValuePair<string, object?>("request", requestName)
             );
         }
     }
+
 }

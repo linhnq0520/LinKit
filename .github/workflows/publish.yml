@@ -1,8 +1,9 @@
 name: publish
 
 # Tag pattern: v<version> (for example v3.4.0). Versions live in the csproj files, which are the
-# single source of truth; the tag is only a trigger. The twelve packages are versioned
+# single source of truth; the tag is only a trigger. The fourteen packages are versioned
 # independently, so the tag names the release line via LinKit.Core rather than every package.
+# The two LinKit.Engine.* bundles are the exception: they track the LinKit.Core version exactly.
 on:
   push:
     tags:
@@ -123,6 +124,23 @@ jobs:
             fail=1
           fi
           exit $fail
+
+      # The bundles add no code; their only job is to name one release line. A bundle packed at a
+      # version other than LinKit.Core's would claim to describe a release it was not built from,
+      # and its dependencies would silently pin the older set.
+      - name: Verify bundle versions track LinKit.Core
+        shell: bash
+        run: |
+          set -euo pipefail
+          core=$(basename "$(ls artifacts/packages/LinKit.Core.*.nupkg | head -n 1)" .nupkg)
+          core=${core#LinKit.Core.}
+          for bundle in LinKit.Engine.Monolith LinKit.Engine.Microservice; do
+            if [ ! -f "artifacts/packages/${bundle}.${core}.nupkg" ]; then
+              echo "::error::${bundle} was not packed at ${core}. Bump it in the same commit as LinKit.Core."
+              exit 1
+            fi
+            echo "${bundle} ${core} ok"
+          done
 
       - name: Upload packages
         uses: actions/upload-artifact@v4

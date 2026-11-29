@@ -216,6 +216,48 @@ jobs:
           done
           exit $fail
 
+      # The bundles carry no code, so their dependency list is the entire contract. A mistyped or
+      # removed ProjectReference still packs and still restores, which means nothing else in this
+      # workflow would notice that a profile silently lost a package.
+      - name: Verify bundle profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail=0
+          monolith="LinKit.Caching LinKit.Core LinKit.Data LinKit.Json LinKit.Outbox LinKit.Outbox.Data LinKit.Resilience LinKit.Sagas LinKit.Tenancy"
+          microservice="$monolith LinKit.Grpc"
+          check_profile() {
+            pkg="$1"
+            expected="$2"
+            file=$(ls artifacts/packages/${pkg}.*.nupkg | grep -v '\.snupkg$' | head -n 1)
+            actual=$(unzip -p "$file" '*.nuspec' \
+              | tr -d '\r\n' \
+              | grep -o '<dependency id="[^"]*"' \
+              | sed 's/<dependency id="//; s/"$//' \
+              | sort -u)
+            if ! diff <(echo "$actual") <(printf '%s\n' $expected | sort -u) > /dev/null; then
+              echo "::error file=$file::$pkg dependency list does not match its profile."
+              diff <(echo "$actual") <(printf '%s\n' $expected | sort -u) || true
+              fail=1
+            else
+              echo "$pkg profile ok"
+            fi
+          }
+          check_profile LinKit.Engine.Monolith "$monolith"
+          check_profile LinKit.Engine.Microservice "$microservice"
+          # The guard is the only build logic a bundle ships, and a package that silently lost it
+          # would stop warning about mixed references without failing anything.
+          for bundle in LinKit.Engine.Monolith LinKit.Engine.Microservice; do
+            file=$(ls artifacts/packages/${bundle}.*.nupkg | grep -v '\.snupkg$' | head -n 1)
+            if unzip -Z1 "$file" | grep -q '^buildTransitive/'; then
+              echo "$bundle guard ok"
+            else
+              echo "::error file=$file::$bundle is missing its buildTransitive guard."
+              fail=1
+            fi
+          done
+          exit $fail
+
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:

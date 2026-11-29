@@ -38,9 +38,11 @@ public class ValidationException : Exception
     /// </summary>
     /// <param name="errors">The failures to report. The sequence is materialised, so it must not be lazy over a
     /// disposed resource.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="errors"/> is <see langword="null"/>.</exception>
     public ValidationException(IEnumerable<ValidationError> errors)
         : base("One or more validation failures have occurred.")
     {
+        ArgumentNullException.ThrowIfNull(errors);
         Errors = errors.ToList().AsReadOnly();
     }
 
@@ -49,6 +51,17 @@ public class ValidationException : Exception
     /// </summary>
     /// <param name="propertyName">Name of the property that failed validation.</param>
     /// <param name="errorMessage">Human readable description of the failure.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="propertyName"/> or <paramref name="errorMessage"/> is <see langword="null"/>.
+    /// </exception>
     public ValidationException(string propertyName, string errorMessage)
-        : this(new[] { new ValidationError(propertyName, errorMessage) }) { }
+        : this(
+            new[]
+            {
+                new ValidationError(
+                    propertyName ?? throw new ArgumentNullException(nameof(propertyName)),
+                    errorMessage ?? throw new ArgumentNullException(nameof(errorMessage))
+                ),
+            }
+        ) { }
 }

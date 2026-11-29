@@ -112,3 +112,6 @@ related/Linhdata/extracted/Query.cs
 related/Linhdata/extracted/Repository.cs
 related/Linhdata/extracted/SqlDialect.cs
 related/Linhdata/extracted/SqlExpressions.cs
+
+# Temporary agent scratch / handoff directories
+.tmp-*/

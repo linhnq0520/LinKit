@@ -1,6 +1,6 @@
 # LinKit
 
-LinKit is a modular .NET toolkit that uses Roslyn source generators to reduce repetitive CQRS, endpoint, mapping, data-access, and integration code. Install only the packages your application needs.
+LinKit is a modular .NET toolkit that uses Roslyn source generators to reduce repetitive CQRS, endpoint, mapping, data-access, and integration code. Install only the packages your application needs, or start from one of the two `LinKit.Engine.*` bundles when you want the whole stack at once.
 
 > Source generation is a design approach, not a blanket guarantee of zero reflection, exactly-once messaging, or Native AOT compatibility. See each package guide and the [architecture guide](./ARCHITECTURE_AND_CODEGEN_GUIDE.md) for concrete behavior and limitations.
 
@@ -10,20 +10,39 @@ Runtime libraries target .NET 8, .NET 9, and .NET 10 unless a package/project st
 
 ## Choose packages
 
-| Package                     | Purpose                                                                            | Guide                                                    |
-| --------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `LinKit.Core`               | CQRS contracts/mediator, generated DI/endpoints/jobs/mapping, messaging contracts. | [Core README](./LinKit.Core/README.md)                   |
-| `LinKit.Data`               | ADO.NET repositories, schema synchronization, migrations, LINQ/fluent query APIs.  | [Data README](./LinKit.Data/README.md)                   |
-| `LinKit.Grpc`               | Generated gRPC CQRS server/client adapters.                                        | [gRPC README](./LinKit.Grpc/README.md)                   |
-| `LinKit.Json`               | Fast, allocation-conscious JSON path navigation and typed value accessors.         | [Json README](./LinKit.Json/README.md)                   |
-| `LinKit.Messaging.Kafka`    | Kafka broker integration for LinKit messaging.                                     | [Kafka README](./LinKit.Messaging.Kafka/README.md)       |
-| `LinKit.Messaging.RabbitMQ` | RabbitMQ broker integration for LinKit messaging.                                  | [RabbitMQ README](./LinKit.Messaging.RabbitMQ/README.md) |
-| `LinKit.Outbox`             | Outbox/Inbox contracts, in-memory stores, publisher and retry options.             | [Outbox README](./LinKit.Outbox/README.md)               |
-| `LinKit.Outbox.Data`        | Durable provider-neutral ADO.NET stores.                                           | [Outbox.Data README](./LinKit.Outbox.Data/README.md)     |
-| `LinKit.Caching`            | In-memory and Native AOT hybrid Redis cache provider.                              | [Caching README](./LinKit.Caching/README.md)             |
-| `LinKit.Resilience`         | Explicit retry, timeout, and circuit-breaker pipeline.                             | [Resilience README](./LinKit.Resilience/README.md)       |
-| `LinKit.Tenancy`            | Async-flow tenant context and explicit message-header helpers.                     | [Tenancy README](./LinKit.Tenancy/README.md)             |
-| `LinKit.Sagas`              | Saga step coordination and repository abstraction.                                 | [Sagas README](./LinKit.Sagas/README.md)                 |
+Installing nine or ten individual packages is easy to get wrong, so two dependency bundles exist. They contain no types of their own - only the references below.
+
+| Bundle                       | Use it for                                                                                       | One difference                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `LinKit.Engine.Monolith`     | A single process that owns its database, cache and worker loop - a monolith or modular monolith. | 9 in-process packages.                    |
+| `LinKit.Engine.Microservice` | A service that also exposes or consumes generated gRPC adapters.                                 | `LinKit.Engine.Monolith` + `LinKit.Grpc`. |
+
+```shell
+dotnet add package LinKit.Engine.Monolith
+```
+
+Neither bundle includes a broker. Add `LinKit.Messaging.Kafka` or `LinKit.Messaging.RabbitMQ` explicitly when a process publishes messages, so the choice stays visible in the project file instead of being inherited. Brokers are native-dependency heavy and genuinely two-way, so a bundle that picked one would be wrong for half of its users. See the [bundle guides](./LinKit.Engine.Monolith/README.md) for the full profile lists.
+
+A project takes its LinKit versions from either the bundle or the individual packages, never both: a direct `PackageReference` overrides what the bundle supplies, which is how `NU1605` package downgrade errors appear. Both bundles ship a `buildTransitive` guard that emits `LINKITENGINE001` when the two are mixed; it is a warning, because deliberately taking one package ahead of the next release line is legitimate.
+
+Everything else in this repository is installed per package:
+
+| Package                      | Purpose                                                                            | Guide                                                         |
+| ---------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `LinKit.Core`                | CQRS contracts/mediator, generated DI/endpoints/jobs/mapping, messaging contracts. | [Core README](./LinKit.Core/README.md)                        |
+| `LinKit.Data`                | ADO.NET repositories, schema synchronization, migrations, LINQ/fluent query APIs.  | [Data README](./LinKit.Data/README.md)                        |
+| `LinKit.Grpc`                | Generated gRPC CQRS server/client adapters.                                        | [gRPC README](./LinKit.Grpc/README.md)                        |
+| `LinKit.Json`                | Fast, allocation-conscious JSON path navigation and typed value accessors.         | [Json README](./LinKit.Json/README.md)                        |
+| `LinKit.Messaging.Kafka`     | Kafka broker integration for LinKit messaging.                                     | [Kafka README](./LinKit.Messaging.Kafka/README.md)            |
+| `LinKit.Messaging.RabbitMQ`  | RabbitMQ broker integration for LinKit messaging.                                  | [RabbitMQ README](./LinKit.Messaging.RabbitMQ/README.md)      |
+| `LinKit.Outbox`              | Outbox/Inbox contracts, in-memory stores, publisher and retry options.             | [Outbox README](./LinKit.Outbox/README.md)                    |
+| `LinKit.Outbox.Data`         | Durable provider-neutral ADO.NET stores.                                           | [Outbox.Data README](./LinKit.Outbox.Data/README.md)          |
+| `LinKit.Caching`             | In-memory and Native AOT hybrid Redis cache provider.                              | [Caching README](./LinKit.Caching/README.md)                  |
+| `LinKit.Resilience`          | Explicit retry, timeout, and circuit-breaker pipeline.                             | [Resilience README](./LinKit.Resilience/README.md)            |
+| `LinKit.Tenancy`             | Async-flow tenant context and explicit message-header helpers.                     | [Tenancy README](./LinKit.Tenancy/README.md)                  |
+| `LinKit.Sagas`               | Saga step coordination and repository abstraction.                                 | [Sagas README](./LinKit.Sagas/README.md)                      |
+| `LinKit.Engine.Monolith`     | Bundle: the nine in-process packages above, without `LinKit.Grpc` or a broker.     | [Monolith bundle](./LinKit.Engine.Monolith/README.md)         |
+| `LinKit.Engine.Microservice` | Bundle: `LinKit.Engine.Monolith` plus `LinKit.Grpc`.                               | [Microservice bundle](./LinKit.Engine.Microservice/README.md) |
 
 Generators for Core, Data, and gRPC are distributed inside their corresponding runtime NuGet packages. Do not add the generator projects as runtime dependencies.
 
@@ -70,14 +89,17 @@ app.Run();
 
 Packages follow independent semantic versions. Current project versions are:
 
-| Package                  | Version | Package                     | Version |
-| ------------------------ | ------: | --------------------------- | ------: |
-| `LinKit.Core`            |   4.0.1 | `LinKit.Data`               |   2.6.1 |
-| `LinKit.Grpc`            |   2.3.1 | `LinKit.Json`               |   1.2.1 |
-| `LinKit.Messaging.Kafka` |   1.5.1 | `LinKit.Messaging.RabbitMQ` |   1.6.1 |
-| `LinKit.Outbox`          |   2.1.1 | `LinKit.Outbox.Data`        |   2.0.1 |
-| `LinKit.Caching`         |   1.5.1 | `LinKit.Resilience`         |   1.3.1 |
-| `LinKit.Tenancy`         |   2.0.1 | `LinKit.Sagas`              |   2.0.1 |
+| Package                  | Version | Package                      | Version |
+| ------------------------ | ------: | ---------------------------- | ------: |
+| `LinKit.Core`            |   4.1.1 | `LinKit.Data`                |   2.6.1 |
+| `LinKit.Grpc`            |   2.3.1 | `LinKit.Json`                |   1.2.1 |
+| `LinKit.Messaging.Kafka` |   1.5.1 | `LinKit.Messaging.RabbitMQ`  |   1.6.1 |
+| `LinKit.Outbox`          |   2.1.1 | `LinKit.Outbox.Data`         |   2.0.1 |
+| `LinKit.Caching`         |   1.5.1 | `LinKit.Resilience`          |   1.3.1 |
+| `LinKit.Tenancy`         |   2.0.1 | `LinKit.Sagas`               |   2.0.1 |
+| `LinKit.Engine.Monolith` |   4.1.1 | `LinKit.Engine.Microservice` |   4.1.1 |
+
+`LinKit.Engine.Monolith` and `LinKit.Engine.Microservice` are the only packages that do not version independently: both track the `LinKit.Core` version in the same commit, so a bundle version names exactly one release line.
 
 These are repository project metadata values. Core 3.0.0, Data 2.0.0, and gRPC 2.0.0 included generated namespace changes, and Core 4.0.0 removed the metadata-only `[CacheAside]`, `[InvalidateCache]`, `[Retry]`, `[CircuitBreaker]` and `[Timeout]` attributes in favour of `ICacheProvider` and `ResiliencePipeline`; see each package README for migration notes.
 

@@ -30,14 +30,22 @@ public sealed class CqrsContextAttribute : Attribute
 }
 
 /// <summary>
-/// Marks a class as a pipeline behavior, specifying its target contract interface and execution order.
+/// Marks a class as a pipeline behavior, specifying the type it applies to and its execution order.
+/// The behavior is generated into the pipeline of every request that matches the target: the request type
+/// itself, an interface it implements (directly or through a base class), a base class it derives from,
+/// <c>typeof(object)</c> or <c>typeof(IRequest&lt;&gt;)</c> for every request, and so on.
+/// Multiple attributes target the union of their request families; if several targets match, the behavior is
+/// included once using the lowest matching <see cref="Order"/>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
 public sealed class CqrsBehaviorAttribute : Attribute
 {
     /// <summary>
-    /// Gets the open generic interface the behavior is registered against, for example
-    /// <c>typeof(IPipelineBehavior&lt;,&gt;)</c>.
+    /// Gets the type the behavior is registered against. It may be an open generic contract interface such as
+    /// <c>typeof(IPipelineBehavior&lt;,&gt;)</c>/<c>typeof(ICommand)</c>, a marker interface implemented by the
+    /// requests, a base class shared by the requests, a closed generic contract such as
+    /// <c>typeof(IRequest&lt;Guid&gt;)</c>, or <c>typeof(object)</c> to match them all. Open generic targets match
+    /// every construction; closed generic targets match only the exact type arguments.
     /// </summary>
     public Type TargetInterface { get; }
 
@@ -49,7 +57,10 @@ public sealed class CqrsBehaviorAttribute : Attribute
     /// <summary>
     /// Initializes the attribute.
     /// </summary>
-    /// <param name="targetInterface">Open generic interface implemented by the behavior.</param>
+    /// <param name="targetInterface">
+    /// Contract interface, base class or request type the behavior applies to; <c>typeof(object)</c> matches every
+    /// request.
+    /// </param>
     /// <param name="order">Position in the pipeline; lower values run first.</param>
     public CqrsBehaviorAttribute(Type targetInterface, int order = 0)
     {

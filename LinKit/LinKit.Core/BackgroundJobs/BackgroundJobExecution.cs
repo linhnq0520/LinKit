@@ -12,12 +12,11 @@ internal static class BackgroundJobExecution
         IServiceProvider serviceProvider,
         CancellationToken cancellationToken,
         ILogger? logger = null,
-        string? executionId = null,
-        Action? onComplete = null
+        string? executionId = null
     )
     {
         executionId ??= Guid.NewGuid().ToString("N");
-        using IServiceScope scope = serviceProvider.CreateScope();
+        await using AsyncServiceScope scope = serviceProvider.CreateAsyncScope();
 
         var history = new JobExecutionHistory
         {
@@ -111,8 +110,6 @@ internal static class BackgroundJobExecution
                     executionId
                 );
             }
-
-            onComplete?.Invoke();
         }
     }
 }

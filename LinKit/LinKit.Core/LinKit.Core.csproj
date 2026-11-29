@@ -2,13 +2,14 @@
   <PropertyGroup>
     <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
     <PackageId>LinKit.Core</PackageId>
-    <Version>4.0.1</Version>
+    <Version>4.1.1</Version>
     <Description>A modular .NET toolkit with source-generated CQRS, endpoints, messaging, mapping, and dependency-injection helpers.</Description>
     <PackageTags>source-generator;performance;aot;cqrs;mediator;di;background;job</PackageTags>
-    <PackageReleaseNotes>v4.0.1: documentation and packaging patch - every public member now carries XML documentation (CS1591 is enforced as a build error) and the README was reviewed for accuracy. Previous release: v4.0.0 (breaking) - the metadata-only policy attributes were removed because they advertised behavior the framework never provided. [CacheAside]/[InvalidateCache] (LinKit.Core.Caching) and [Retry]/[CircuitBreaker]/[Timeout] (LinKit.Core.Resilience) are gone; use ICacheProvider from LinKit.Caching and ResiliencePipeline from LinKit.Resilience instead. BackoffType and CircuitBreakerOpenException stay. Diagnostic LKM003 was removed with them. Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
+    <PackageReleaseNotes>v4.1.1: fixes for CQRS behavior discovery and matching, including inherited class targets, multiple attributes, and exact generic type identities; matching behaviors are deterministically ordered and deduplicated. Background-job runners now clamp concurrency, track and await active executions during shutdown, use case-insensitive job lookup, and dispose configuration subscriptions. Scheduler DST overlap handling, command tracing tags, interceptor scope disposal, and Singleton instance publication are corrected. v4.1.0: no public API change. This is the release that introduces the LinKit.Engine.Monolith and LinKit.Engine.Microservice bundles and the LINKITENGINE001 build guard; Core is republished at 4.1.0 only so that a bundle version always names a Core version from the same release. v4.0.1: documentation and packaging patch - every public member now carries XML documentation (CS1591 is enforced as a build error) and the README was reviewed for accuracy. Previous release: v4.0.0 (breaking) - the metadata-only policy attributes were removed because they advertised behavior the framework never provided. [CacheAside]/[InvalidateCache] (LinKit.Core.Caching) and [Retry]/[CircuitBreaker]/[Timeout] (LinKit.Core.Resilience) are gone; use ICacheProvider from LinKit.Caching and ResiliencePipeline from LinKit.Resilience instead. BackoffType and CircuitBreakerOpenException stay. Diagnostic LKM003 was removed with them. Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="LinKit.Messaging.Tests" />
     <ProjectReference
       Include="..\LinKit.Generator\LinKit.Generator.csproj"
       ReferenceOutputAssembly="false"

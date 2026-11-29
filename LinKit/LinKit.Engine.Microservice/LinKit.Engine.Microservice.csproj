@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Dependency bundle only: this project has no source files, and its only build logic is the
+    LINKITENGINE001 guard shipped in buildTransitive (it warns when a project mixes the bundle with
+    individual LinKit packages and therefore overrides what the bundle supplies). Each ProjectReference
+    becomes a nuspec dependency carrying the referenced package's own <Version> at pack time, so the
+    bundle can never pin a stale version and never has to be edited when a child package bumps.
+
+    The version is kept equal to LinKit.Core's version on purpose: the bundle then names the exact
+    release line it was packed in, and the publish workflow's "tag equals LinKit.Core version" rule
+    covers it without extra bookkeeping.
+
+    The profile is LinKit.Engine.Monolith plus LinKit.Grpc - exactly one difference, so the choice
+    between the two bundles is explained by a single word.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <PackageId>LinKit.Engine.Microservice</PackageId>
+    <Version>4.1.1</Version>
+    <Description>Bundle: installs the complete LinKit stack for a service (CQRS, endpoints, background jobs, data access, outbox/inbox, sagas, caching, resilience, tenancy, JSON and generated gRPC adapters) with one PackageReference. Contains no code of its own. Broker clients are intentionally not included.</Description>
+    <PackageTags>linkit;bundle;microservice;grpc;cqrs;data;outbox;sagas;aot</PackageTags>
+    <PackageReleaseNotes>v4.1.1: tracks LinKit.Core 4.1.1, the patch that fixes [CqrsBehavior] targets declared as a base class of the request. No change to this bundle's own dependency list. v4.1.0: first release. Dependency bundle only - it adds no types of its own and exists so a service can install the whole LinKit stack in one reference. It is LinKit.Engine.Monolith plus LinKit.Grpc, and it ships the LINKITENGINE001 build guard, which warns when the bundle is mixed with individual LinKit packages because a direct reference overrides the version the bundle supplies. LinKit.Messaging.Kafka and LinKit.Messaging.RabbitMQ are deliberately excluded: add the one your service actually publishes to. Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LinKit.Core\LinKit.Core.csproj" />
+    <ProjectReference Include="..\LinKit.Data\LinKit.Data.csproj" />
+    <ProjectReference Include="..\LinKit.Json\src\LinKit.Json\LinKit.Json.csproj" />
+    <ProjectReference Include="..\LinKit.Caching\LinKit.Caching.csproj" />
+    <ProjectReference Include="..\LinKit.Resilience\LinKit.Resilience.csproj" />
+    <ProjectReference Include="..\LinKit.Tenancy\LinKit.Tenancy.csproj" />
+    <ProjectReference Include="..\LinKit.Outbox\LinKit.Outbox.csproj" />
+    <ProjectReference Include="..\LinKit.Outbox.Data\LinKit.Outbox.Data.csproj" />
+    <ProjectReference Include="..\LinKit.Sagas\LinKit.Sagas.csproj" />
+    <ProjectReference Include="..\LinKit.Grpc\LinKit.Grpc.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="buildTransitive\**" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+</Project>

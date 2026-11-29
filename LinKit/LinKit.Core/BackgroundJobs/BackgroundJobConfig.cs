@@ -74,13 +74,13 @@ public class JobConfig : IEquatable<JobConfig>
     /// <summary>
     /// Time of day to run, formatted as <c>"HH:mm:ss"</c>, for example <c>"04:30:00"</c>.
     /// Used by <see cref="ScheduleType.Daily"/>, <see cref="ScheduleType.Weekly"/> and
-    /// <see cref="ScheduleType.Monthly"/>; an invalid value falls back to midnight.
+    /// <see cref="ScheduleType.Monthly"/>; an invalid value causes the scheduler to retry after five minutes.
     /// </summary>
     public string? TimeOfDay { get; set; }
 
     /// <summary>
-    /// Day of the week to run. Used only by <see cref="ScheduleType.Weekly"/>;
-    /// when it is <see langword="null"/> the job runs every day at <see cref="TimeOfDay"/>.
+    /// Day of the week to run. Used only by <see cref="ScheduleType.Weekly"/>; when it is
+    /// <see langword="null"/>, the scheduler retries after five minutes until a valid day is configured.
     /// </summary>
     public DayOfWeek? DayOfWeek { get; set; }
 

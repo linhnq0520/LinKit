@@ -1,0 +1,41 @@
+<Project>
+  <!--
+    LINKITENGINE001: a project that references this bundle and also directly references a package
+    included in its profile. Independently installed broker clients are not part of this bundle.
+
+    The bundle exists so a project has exactly one source of LinKit versions. A direct
+    PackageReference to the same package wins over the bundle's transitive minimum, which is how
+    NU1605 "detected package downgrade" appears when the direct pin is older than the bundle, and
+    how a project silently ends up on a release the bundle does not describe when the pin is newer.
+    Neither message names the bundle, so this warning names the offending references instead.
+
+    A warning rather than an error on purpose: taking one child package ahead of the next release
+    line is a legitimate override. Set LinKitEngineGuardEnabled=false, or suppress LINKITENGINE001,
+    once the override is intentional and the version direction has been checked.
+  -->
+  <Target
+    Name="LinKitEngineMonolithGuard"
+    BeforeTargets="PrepareForBuild"
+    Condition="'$(LinKitEngineGuardEnabled)' != 'false'"
+  >
+    <ItemGroup>
+      <_LinKitEngineMixedReference
+        Include="@(PackageReference)"
+        Condition="'%(Identity)' == 'LinKit.Caching' or
+                   '%(Identity)' == 'LinKit.Core' or
+                   '%(Identity)' == 'LinKit.Data' or
+                   '%(Identity)' == 'LinKit.Json' or
+                   '%(Identity)' == 'LinKit.Outbox' or
+                   '%(Identity)' == 'LinKit.Outbox.Data' or
+                   '%(Identity)' == 'LinKit.Resilience' or
+                   '%(Identity)' == 'LinKit.Sagas' or
+                   '%(Identity)' == 'LinKit.Tenancy'"
+      />
+    </ItemGroup>
+    <Warning
+      Code="LINKITENGINE001"
+      Condition="'@(_LinKitEngineMixedReference)' != ''"
+      Text="This project references LinKit.Engine.Monolith and also these packages included by the bundle directly: @(_LinKitEngineMixedReference, ', '). A direct reference overrides the version the bundle supplies, which is the usual cause of NU1605 package downgrade errors and of a project silently running a release the bundle does not describe. Remove the direct references, or set LinKitEngineGuardEnabled=false when the override is deliberate."
+    />
+  </Target>
+</Project>

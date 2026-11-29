@@ -13,8 +13,9 @@ internal record HandlerInfo(
     string RequestType,
     string ResponseType,
     Location HandlerLocation,
-    IReadOnlyList<string> MarkerInterfaces,
-    IReadOnlyList<string> UnboundMarkerInterfaces,
+    ITypeSymbol RequestSymbol,
+    ITypeSymbol ResponseSymbol,
+    IReadOnlyList<ITypeSymbol> RequestMarkers,
     string HandlerInterface,
     IReadOnlyList<string> SpecificBehaviors,
     bool IsNotification
@@ -23,8 +24,11 @@ internal record HandlerInfo(
 internal record BehaviorInfo(
     string UnboundBehaviorType,
     int Order,
-    string TargetInterface,
-    IReadOnlyList<string> GenericConstraints
+    ITypeSymbol TargetType,
+    ITypeParameterSymbol? RequestParameter,
+    ITypeParameterSymbol? ResponseParameter,
+    IReadOnlyList<ITypeSymbol> RequestConstraints,
+    IReadOnlyList<ITypeSymbol> ResponseConstraints
 );
 
 internal static class CqrsGeneratorPart
@@ -32,6 +36,8 @@ internal static class CqrsGeneratorPart
     private const string ICommandHandlerName = "LinKit.Core.Cqrs.ICommandHandler";
     private const string IQueryHandlerName = "LinKit.Core.Cqrs.IQueryHandler";
     private const string INotificationHandlerName = "LinKit.Core.Cqrs.INotificationHandler";
+    private const string IRequestName = "LinKit.Core.Cqrs.IRequest";
+    private const string IPipelineBehaviorName = "LinKit.Core.Cqrs.IPipelineBehavior";
     private const string HandlerAttributeName = "LinKit.Core.Cqrs.CqrsHandlerAttribute";
     private const string ContextAttributeName = "LinKit.Core.Cqrs.CqrsContextAttribute";
     private const string BehaviorAttributeName = "LinKit.Core.Cqrs.CqrsBehaviorAttribute";
@@ -70,29 +76,195 @@ internal static class CqrsGeneratorPart
 
     private static bool IsBehaviorApplicable(BehaviorInfo behavior, HandlerInfo handler)
     {
-        string cleanTarget = GetCleanName(behavior.TargetInterface);
-        bool targetMatch =
-            cleanTarget == "System.Object"
-            || cleanTarget == "object"
-            || handler.UnboundMarkerInterfaces.Contains(cleanTarget);
-
-        if (!targetMatch)
+        if (
+            behavior.TargetType.SpecialType != SpecialType.System_Object
+            && !handler.RequestMarkers.Any(marker =>
+                IsBehaviorTargetMatch(behavior.TargetType, marker)
+            )
+        )
             return false;
 
-        return behavior.GenericConstraints.All(constraint =>
+        return SatisfiesConstraints(
+                handler.RequestSymbol,
+                behavior.RequestParameter,
+                behavior.RequestConstraints,
+                behavior,
+                handler
+            )
+            && SatisfiesConstraints(
+                handler.ResponseSymbol,
+                behavior.ResponseParameter,
+                behavior.ResponseConstraints,
+                behavior,
+                handler
+            );
+    }
+
+    private static bool IsBehaviorTargetMatch(ITypeSymbol target, ITypeSymbol marker)
+    {
+        if (SymbolEqualityComparer.Default.Equals(target, marker))
+            return true;
+
+        if (target is not INamedTypeSymbol targetNamed || marker is not INamedTypeSymbol markerNamed)
+            return false;
+
+        if (targetNamed.IsUnboundGenericType)
         {
-            string cleanConstraint = GetCleanName(constraint);
-            return cleanConstraint == "System.Object"
-                || cleanConstraint == "object"
-                || handler.UnboundMarkerInterfaces.Contains(cleanConstraint);
-        });
+            return SymbolEqualityComparer.Default.Equals(
+                targetNamed.OriginalDefinition,
+                markerNamed.OriginalDefinition
+            );
+        }
+
+        if (targetNamed.IsGenericType)
+            return string.Equals(GetTypeIdentity(target), GetTypeIdentity(marker), StringComparison.Ordinal);
+
+        // Preserve the established shorthand where a non-generic interface target such as ICommand
+        // also applies to its generic request contract, ICommand<TResponse>.
+        return targetNamed.TypeKind == TypeKind.Interface
+            && markerNamed.TypeKind == TypeKind.Interface
+            && markerNamed.IsGenericType
+            && string.Equals(
+                GetCleanName(targetNamed.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                GetCleanName(markerNamed.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                StringComparison.Ordinal
+            );
+    }
+
+    private static bool SatisfiesConstraints(
+        ITypeSymbol actualType,
+        ITypeParameterSymbol? parameter,
+        IReadOnlyList<ITypeSymbol> constraints,
+        BehaviorInfo behavior,
+        HandlerInfo handler
+    )
+    {
+        if (parameter is null)
+            return true;
+
+        if (
+            parameter.HasReferenceTypeConstraint
+            && actualType.IsValueType
+            || parameter.HasValueTypeConstraint
+            && !actualType.IsValueType
+            || parameter.HasUnmanagedTypeConstraint
+            && !actualType.IsUnmanagedType
+        )
+            return false;
+
+        if (
+            parameter.HasConstructorConstraint
+            && actualType is INamedTypeSymbol namedType
+            && !namedType.IsValueType
+            && (
+                namedType.IsAbstract
+                || !namedType.InstanceConstructors.Any(constructor =>
+                    constructor.Parameters.Length == 0
+                    && constructor.DeclaredAccessibility == Accessibility.Public
+                )
+            )
+        )
+            return false;
+
+        var actualMarkers = GetTypeMarkers(actualType);
+        foreach (var constraint in constraints)
+        {
+            if (constraint.SpecialType == SpecialType.System_Object)
+                continue;
+
+            string expectedIdentity = GetTypeIdentity(
+                constraint,
+                behavior.RequestParameter,
+                behavior.ResponseParameter,
+                handler
+            );
+            if (!actualMarkers.Any(marker =>
+                string.Equals(
+                    GetTypeIdentity(marker),
+                    expectedIdentity,
+                    StringComparison.Ordinal
+                )
+            ))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static List<ITypeSymbol> GetTypeMarkers(ITypeSymbol type)
+    {
+        var markers = new List<ITypeSymbol> { type };
+        foreach (var interfaceType in type.AllInterfaces)
+            markers.Add(interfaceType);
+
+        for (
+            ITypeSymbol? baseType = type.BaseType;
+            baseType is not null;
+            baseType = baseType.BaseType
+        )
+            markers.Add(baseType);
+
+        return markers;
+    }
+
+    private static string GetTypeIdentity(
+        ITypeSymbol type,
+        ITypeParameterSymbol? requestParameter = null,
+        ITypeParameterSymbol? responseParameter = null,
+        HandlerInfo? handler = null
+    )
+    {
+        if (type is ITypeParameterSymbol typeParameter && handler is not null)
+        {
+            if (SymbolEqualityComparer.Default.Equals(typeParameter, requestParameter))
+                return GetTypeIdentity(handler.RequestSymbol);
+            if (SymbolEqualityComparer.Default.Equals(typeParameter, responseParameter))
+                return GetTypeIdentity(handler.ResponseSymbol);
+        }
+
+        if (type is IArrayTypeSymbol arrayType)
+        {
+            return $"array:{arrayType.Rank}:{GetTypeIdentity(arrayType.ElementType, requestParameter, responseParameter, handler)}";
+        }
+
+        if (type is IPointerTypeSymbol pointerType)
+        {
+            return $"pointer:{GetTypeIdentity(pointerType.PointedAtType, requestParameter, responseParameter, handler)}";
+        }
+
+        if (type is INamedTypeSymbol namedType)
+        {
+            string typeName = namedType.OriginalDefinition.ToDisplayString(
+                SymbolDisplayFormat.FullyQualifiedFormat
+            );
+            if (namedType.IsUnboundGenericType)
+                return $"open:{typeName}";
+            if (namedType.IsGenericType)
+            {
+                string typeArguments = string.Join(
+                    ",",
+                    namedType.TypeArguments.Select(typeArgument =>
+                        GetTypeIdentity(
+                            typeArgument,
+                            requestParameter,
+                            responseParameter,
+                            handler
+                        )
+                    )
+                );
+                return $"closed:{typeName}[{typeArguments}]";
+            }
+        }
+
+        return $"type:{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}";
     }
 
     #region Pipeline & Services Setup
 
-    public static IncrementalValueProvider<(IReadOnlyList<HandlerInfo> Handlers, IReadOnlyList<BehaviorInfo> Behaviors)> CreatePipeline(
-        IncrementalGeneratorInitializationContext context
-    )
+    public static IncrementalValueProvider<(
+        IReadOnlyList<HandlerInfo> Handlers,
+        IReadOnlyList<BehaviorInfo> Behaviors
+    )> CreatePipeline(IncrementalGeneratorInitializationContext context)
     {
         var scannedClassesFromContext = GetScannedClassesFromContext(context);
         var collectedHandlers = GetCollectedHandlers(context, scannedClassesFromContext);
@@ -101,66 +273,69 @@ internal static class CqrsGeneratorPart
     }
 
     public static IncrementalValueProvider<IReadOnlyList<CqrsServiceInfo>> GetServices(
-        IncrementalValueProvider<(IReadOnlyList<HandlerInfo> Handlers, IReadOnlyList<BehaviorInfo> Behaviors)> combined,
+        IncrementalValueProvider<(
+            IReadOnlyList<HandlerInfo> Handlers,
+            IReadOnlyList<BehaviorInfo> Behaviors
+        )> combined,
         IncrementalValueProvider<string> generatedNamespace
     )
     {
-        return combined.Combine(generatedNamespace).Select(
-            (data, _) =>
-            {
-                var source = data.Left;
-                var (handlers, behaviors) = source;
-                var services = new List<CqrsServiceInfo>();
-
-                foreach (var handler in handlers)
+        return combined
+            .Combine(generatedNamespace)
+            .Select(
+                (data, _) =>
                 {
-                    services.Add(
-                        new CqrsServiceInfo(
-                            $"services.AddTransient<{handler.HandlerInterface}, {handler.HandlerType}>();"
-                        )
-                    );
+                    var source = data.Left;
+                    var (handlers, behaviors) = source;
+                    var services = new List<CqrsServiceInfo>();
 
-                    if (handler.IsNotification)
-                        continue;
-
-                    var registeredForThisHandler = new HashSet<string>();
-
-                    // 1. Specific Behaviors
-                    foreach (var sbType in handler.SpecificBehaviors)
+                    foreach (var handler in handlers)
                     {
-                        string closedType =
-                            $"{GetCleanName(sbType)}<{handler.RequestType}, {handler.ResponseType}>";
-                        if (registeredForThisHandler.Add(closedType))
-                            services.Add(
-                                new CqrsServiceInfo(
-                                    $"services.AddTransient<global::{closedType}>();"
-                                )
-                            );
-                    }
+                        services.Add(
+                            new CqrsServiceInfo(
+                                $"services.AddTransient<{handler.HandlerInterface}, {handler.HandlerType}>();"
+                            )
+                        );
 
-                    // 2. Global Behaviors
-                    var applicable = behaviors
-                        .Where(b => IsBehaviorApplicable(b, handler))
-                        .OrderBy(b => b.Order);
+                        if (handler.IsNotification)
+                            continue;
 
-                    foreach (var b in applicable)
-                    {
-                        string closedType =
-                            $"{b.UnboundBehaviorType}<{handler.RequestType}, {handler.ResponseType}>";
-                        if (registeredForThisHandler.Add(closedType))
-                            services.Add(
-                                new CqrsServiceInfo($"services.AddTransient<{closedType}>();")
-                            );
+                        var registeredForThisHandler = new HashSet<string>();
+
+                        // 1. Specific Behaviors
+                        foreach (var sbType in handler.SpecificBehaviors)
+                        {
+                            string closedType = GetClosedBehaviorType(sbType, handler);
+                            if (registeredForThisHandler.Add(closedType))
+                                services.Add(
+                                    new CqrsServiceInfo($"services.AddTransient<{closedType}>();")
+                                );
+                        }
+
+                        // 2. Global Behaviors
+                        var applicable = GetApplicableBehaviors(handler, behaviors);
+
+                        foreach (var b in applicable)
+                        {
+                            string closedType =
+                                $"{b.UnboundBehaviorType}<{handler.RequestType}, {handler.ResponseType}>";
+                            if (registeredForThisHandler.Add(closedType))
+                                services.Add(
+                                    new CqrsServiceInfo($"services.AddTransient<{closedType}>();")
+                                );
+                        }
                     }
+                    return (IReadOnlyList<CqrsServiceInfo>)services;
                 }
-                return (IReadOnlyList<CqrsServiceInfo>)services;
-            }
-        );
+            );
     }
 
     public static void Initialize(
         IncrementalGeneratorInitializationContext context,
-        IncrementalValueProvider<(IReadOnlyList<HandlerInfo> Handlers, IReadOnlyList<BehaviorInfo> Behaviors)> combined,
+        IncrementalValueProvider<(
+            IReadOnlyList<HandlerInfo> Handlers,
+            IReadOnlyList<BehaviorInfo> Behaviors
+        )> combined,
         IncrementalValueProvider<string> generatedNamespace
     )
     {
@@ -174,11 +349,24 @@ internal static class CqrsGeneratorPart
                 IReadOnlyList<HandlerInfo> dispatchHandlers = GetUniqueDispatchHandlers(
                     source.Left.Handlers
                 );
-                string mediatorSource = GenerateMediatorClass(dispatchHandlers, source.Left.Behaviors, source.Right);
-                spc.AddSource("LinKit.Core.Cqrs.Mediator.g.cs", SourceText.From(mediatorSource, Encoding.UTF8));
+                string mediatorSource = GenerateMediatorClass(
+                    dispatchHandlers,
+                    source.Left.Behaviors,
+                    source.Right
+                );
+                spc.AddSource(
+                    "LinKit.Core.Cqrs.Mediator.g.cs",
+                    SourceText.From(mediatorSource, Encoding.UTF8)
+                );
 
-                string extensionsSource = GenerateMediatorExtensions(dispatchHandlers, source.Right);
-                spc.AddSource("LinKit.Core.Cqrs.MediatorExtensions.g.cs", SourceText.From(extensionsSource, Encoding.UTF8));
+                string extensionsSource = GenerateMediatorExtensions(
+                    dispatchHandlers,
+                    source.Right
+                );
+                spc.AddSource(
+                    "LinKit.Core.Cqrs.MediatorExtensions.g.cs",
+                    SourceText.From(extensionsSource, Encoding.UTF8)
+                );
             }
         );
     }
@@ -310,55 +498,67 @@ internal static class CqrsGeneratorPart
                     foreach (var s in tuple.Right)
                         uniqueSymbols.Add(s);
 
-                    // [MỚI] Dùng hàm GetBehaviorInfo để bóc tách attribute, tự động bỏ qua các class không phải Behavior
                     return (IReadOnlyList<BehaviorInfo>)
-                        uniqueSymbols.Select(GetBehaviorInfo).Where(x => x != null).ToList()!;
+                        uniqueSymbols.SelectMany(GetBehaviorInfos).ToList();
                 }
             );
     }
 
-    // [MỚI] Hàm kiểm tra và lấy thông tin Behavior từ bất kỳ Class nào (từ Local hoặc từ quét Assembly)
-    private static BehaviorInfo? GetBehaviorInfo(INamedTypeSymbol symbol)
+    private static IEnumerable<BehaviorInfo> GetBehaviorInfos(INamedTypeSymbol symbol)
     {
-        var attr = symbol
+        var attributes = symbol
             .GetAttributes()
-            .FirstOrDefault(ad =>
+            .Where(ad =>
                 GetCleanName(ad.AttributeClass?.ToDisplayString() ?? "")
                 == GetCleanName(BehaviorAttributeName)
             );
-
-        if (attr == null || attr.ConstructorArguments.Length == 0)
-            return null;
-
-        var targetType = attr.ConstructorArguments[0].Value as INamedTypeSymbol;
-        if (targetType == null)
-            return null;
-
-        int order = 0;
-        if (attr.ConstructorArguments.Length > 1 && attr.ConstructorArguments[1].Value is int o) { order = o; }
-        else if (attr.NamedArguments.FirstOrDefault(kvp => kvp.Key == "Order").Value.Value is int namedOrder) { order = namedOrder; }
-
-
-        var constraints = new List<string>();
-        var tRequest = symbol.TypeParameters.FirstOrDefault(tp => tp.Name == "TRequest");
-        if (tRequest != null)
-        {
-            foreach (var ct in tRequest.ConstraintTypes)
-            {
-                constraints.Add(ct.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-            }
-        }
-
-        string unboundName = symbol.IsGenericType
-            ? symbol.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            : symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-
-        return new BehaviorInfo(
-            unboundName.Split('<')[0],
-            order,
-            targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            constraints
+        var pipelineBehavior = symbol.AllInterfaces.FirstOrDefault(i =>
+            GetCleanName(
+                i.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+            ) == IPipelineBehaviorName
         );
+        var requestParameter = pipelineBehavior?.TypeArguments[0] as ITypeParameterSymbol;
+        var responseParameter = pipelineBehavior?.TypeArguments[1] as ITypeParameterSymbol;
+        var requestConstraints =
+            requestParameter?.ConstraintTypes.ToList() ?? new List<ITypeSymbol>();
+        var responseConstraints =
+            responseParameter?.ConstraintTypes.ToList() ?? new List<ITypeSymbol>();
+
+        foreach (var attr in attributes)
+        {
+            if (
+                attr.ConstructorArguments.Length == 0
+                || attr.ConstructorArguments[0].Value is not ITypeSymbol targetType
+            )
+                continue;
+
+            int order = 0;
+            if (attr.ConstructorArguments.Length > 1 && attr.ConstructorArguments[1].Value is int o)
+            {
+                order = o;
+            }
+            else if (
+                attr.NamedArguments.FirstOrDefault(kvp => kvp.Key == "Order").Value.Value
+                is int namedOrder
+            )
+            {
+                order = namedOrder;
+            }
+
+            string unboundName = symbol.IsGenericType
+                ? symbol.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                : symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+            yield return new BehaviorInfo(
+                unboundName.Split('<')[0],
+                order,
+                targetType,
+                requestParameter,
+                responseParameter,
+                requestConstraints,
+                responseConstraints
+            );
+        }
     }
 
     // Một class có thể implement nhiều handler interface (vd. nhiều INotificationHandler<T>);
@@ -388,34 +588,26 @@ internal static class CqrsGeneratorPart
     {
         var requestType = handlerInterface.TypeArguments[0];
 
+        var responseTypeSymbol =
+            (!isNotification && handlerInterface.TypeArguments.Length > 1)
+                ? handlerInterface.TypeArguments[1]
+                : requestType.AllInterfaces
+                    .FirstOrDefault(i =>
+                        GetCleanName(
+                            i.OriginalDefinition.ToDisplayString(
+                                SymbolDisplayFormat.FullyQualifiedFormat
+                            )
+                        ) == IRequestName
+                        && i.TypeArguments.Length == 1
+                    )
+                    ?.TypeArguments[0] ?? requestType;
         var responseType =
             (!isNotification && handlerInterface.TypeArguments.Length > 1)
-                ? handlerInterface
-                    .TypeArguments[1]
-                    .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                ? responseTypeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
                 : UnitTypeName;
 
-        var unboundMarkers = new List<string>();
-        void AddMarkers(ITypeSymbol s)
-        {
-            unboundMarkers.Add(
-                GetCleanName(s.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
-            );
-            foreach (var i in s.AllInterfaces)
-            {
-                unboundMarkers.Add(
-                    GetCleanName(i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
-                );
-                unboundMarkers.Add(
-                    GetCleanName(
-                        i.OriginalDefinition.ToDisplayString(
-                            SymbolDisplayFormat.FullyQualifiedFormat
-                        )
-                    )
-                );
-            }
-        }
-        AddMarkers(requestType);
+        // AllInterfaces includes inherited interfaces; explicitly add each class in the base chain too.
+        var requestMarkers = GetTypeMarkers(requestType);
 
         var specificBehaviors = new List<string>();
 
@@ -448,25 +640,25 @@ internal static class CqrsGeneratorPart
             requestType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             responseType,
             classSymbol.Locations.FirstOrDefault(location => location.IsInSource) ?? Location.None,
-            new List<string>(),
-            unboundMarkers.Distinct().ToList(),
+            requestType,
+            responseTypeSymbol,
+            requestMarkers,
             handlerInterface.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             specificBehaviors,
             isNotification
         );
     }
 
-    private static IEnumerable<IGrouping<(string RequestType, string HandlerKind), HandlerInfo>>
-        GetDispatchHandlerGroups(IEnumerable<HandlerInfo> handlers) =>
+    private static IEnumerable<
+        IGrouping<(string RequestType, string HandlerKind), HandlerInfo>
+    > GetDispatchHandlerGroups(IEnumerable<HandlerInfo> handlers) =>
         handlers
             .Where(handler => !handler.IsNotification)
             .GroupBy(handler =>
                 (
                     handler.RequestType,
-                    GetCleanName(handler.HandlerInterface).StartsWith(
-                        ICommandHandlerName,
-                        System.StringComparison.Ordinal
-                    )
+                    GetCleanName(handler.HandlerInterface)
+                        .StartsWith(ICommandHandlerName, System.StringComparison.Ordinal)
                         ? ICommandHandlerName
                         : IQueryHandlerName
                 )
@@ -501,9 +693,7 @@ internal static class CqrsGeneratorPart
     {
         var duplicateDispatchHandlers = new HashSet<HandlerInfo>(
             GetDispatchHandlerGroups(handlers)
-                .SelectMany(group =>
-                    group.OrderBy(handler => handler.HandlerType).Skip(1)
-                )
+                .SelectMany(group => group.OrderBy(handler => handler.HandlerType).Skip(1))
         );
         return handlers.Where(handler => !duplicateDispatchHandlers.Contains(handler)).ToList();
     }
@@ -709,15 +899,28 @@ using System.Threading.Tasks;
         return sb.ToString();
     }
 
+    private static IEnumerable<BehaviorInfo> GetApplicableBehaviors(
+        HandlerInfo handler,
+        IReadOnlyList<BehaviorInfo> availableBehaviors
+    ) =>
+        availableBehaviors
+            .Where(b => IsBehaviorApplicable(b, handler))
+            .OrderBy(b => b.Order)
+            .ThenBy(b => b.UnboundBehaviorType, System.StringComparer.Ordinal)
+            .GroupBy(b => b.UnboundBehaviorType)
+            .Select(group => group.First());
+
+    private static string GetClosedBehaviorType(string behaviorType, HandlerInfo handler)
+    {
+        return $"global::{GetCleanName(behaviorType)}<{handler.RequestType}, {handler.ResponseType}>";
+    }
+
     private static List<string> GetApplicableBehaviorTypes(
         HandlerInfo handler,
         IReadOnlyList<BehaviorInfo> availableBehaviors
     )
     {
-        var globalBehaviors = availableBehaviors
-            .Where(b => IsBehaviorApplicable(b, handler))
-            .OrderBy(b => b.Order)
-            .ToList();
+        var globalBehaviors = GetApplicableBehaviors(handler, availableBehaviors).ToList();
 
         string requestType = handler.RequestType;
         string responseType = handler.ResponseType;
@@ -725,15 +928,21 @@ using System.Threading.Tasks;
         // Wrapping iterates the returned list front-to-back; the last wrap is outermost and runs first.
         // Documented execution order: global/contract behaviors by Order, then specific behaviors
         // closest to the handler. Reverse each group so the first-declared runs first within the group.
-        var specificClosedTypes = handler.SpecificBehaviors.Select(sbType =>
-            $"{GetCleanName(sbType)}<{requestType}, {responseType}>"
-        );
+        var specificClosedTypes = handler
+            .SpecificBehaviors.Select(sbType => GetClosedBehaviorType(sbType, handler))
+            .Distinct(System.StringComparer.Ordinal)
+            .ToList();
+        var specificTypeSet = new HashSet<string>(specificClosedTypes);
 
-        var globalClosedTypes = globalBehaviors.Select(b =>
-            $"{b.UnboundBehaviorType}<{requestType}, {responseType}>"
-        );
+        var globalClosedTypes = globalBehaviors
+            .Select(b => $"{b.UnboundBehaviorType}<{requestType}, {responseType}>")
+            .Where(closedType => !specificTypeSet.Contains(closedType));
 
-        return specificClosedTypes.Reverse().Concat(globalClosedTypes.Reverse()).ToList();
+        return specificClosedTypes
+            .AsEnumerable()
+            .Reverse()
+            .Concat(globalClosedTypes.Reverse())
+            .ToList();
     }
 
     private static void AppendBehaviorWrap(StringBuilder sb, string closedType, bool hasResult)

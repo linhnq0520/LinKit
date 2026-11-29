@@ -22,15 +22,18 @@ public static class Scheduler
     /// <see cref="JobConfig.TimeOfDay"/>), a five-minute retry delay is returned instead of throwing, so a single bad
     /// job never stops the manager.
     /// </returns>
-    public static TimeSpan GetNextDelay(JobConfig config)
+    public static TimeSpan GetNextDelay(JobConfig config) =>
+        GetNextDelay(config, DateTime.UtcNow);
+
+    internal static TimeSpan GetNextDelay(JobConfig config, DateTime nowUtc)
     {
         try
         {
             var delay = config.ScheduleType switch
             {
-                ScheduleType.Daily => GetNextDailyDelay(config),
-                ScheduleType.Weekly => GetNextWeeklyDelay(config),
-                ScheduleType.Monthly => GetNextMonthlyDelay(config),
+                ScheduleType.Daily => GetNextDailyDelay(config, nowUtc),
+                ScheduleType.Weekly => GetNextWeeklyDelay(config, nowUtc),
+                ScheduleType.Monthly => GetNextMonthlyDelay(config, nowUtc),
                 _ => TimeSpan.FromSeconds(config.TimeIntervalSeconds),
             };
 
@@ -107,7 +110,7 @@ public static class Scheduler
         if (tz.IsAmbiguousTime(localTime))
         {
             var offsets = tz.GetAmbiguousTimeOffsets(localTime);
-            return new DateTimeOffset(localTime, offsets.Min()).UtcDateTime;
+            return new DateTimeOffset(localTime, offsets.Max()).UtcDateTime;
         }
 
         return TimeZoneInfo.ConvertTimeToUtc(localTime, tz);
@@ -117,12 +120,11 @@ public static class Scheduler
 
     #region Daily
 
-    private static TimeSpan GetNextDailyDelay(JobConfig config)
+    private static TimeSpan GetNextDailyDelay(JobConfig config, DateTime nowUtc)
     {
         if (!TimeSpan.TryParse(config.TimeOfDay, out var timeOfDay))
             return DefaultErrorDelay;
 
-        var nowUtc = DateTime.UtcNow;
         var tz = ResolveTimeZone(config);
 
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
@@ -140,12 +142,11 @@ public static class Scheduler
 
     #region Weekly
 
-    private static TimeSpan GetNextWeeklyDelay(JobConfig config)
+    private static TimeSpan GetNextWeeklyDelay(JobConfig config, DateTime nowUtc)
     {
         if (!TimeSpan.TryParse(config.TimeOfDay, out var timeOfDay) || config.DayOfWeek is null)
             return DefaultErrorDelay;
 
-        var nowUtc = DateTime.UtcNow;
         var tz = ResolveTimeZone(config);
 
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
@@ -173,12 +174,11 @@ public static class Scheduler
 
     #region Monthly
 
-    private static TimeSpan GetNextMonthlyDelay(JobConfig config)
+    private static TimeSpan GetNextMonthlyDelay(JobConfig config, DateTime nowUtc)
     {
         if (!TimeSpan.TryParse(config.TimeOfDay, out var timeOfDay) || config.DayOfMonth is null)
             return DefaultErrorDelay;
 
-        var nowUtc = DateTime.UtcNow;
         var tz = ResolveTimeZone(config);
 
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);

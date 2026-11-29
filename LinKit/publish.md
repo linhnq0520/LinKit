@@ -23,7 +23,29 @@ gets pushed by mistake: the push step sends everything it finds.
 Every package is expected to contain `README.md`, XML documentation next to each `lib/<tfm>/`
 assembly, a `.snupkg` symbol package, and — for `LinKit.Core`, `LinKit.Data` and `LinKit.Grpc` —
 the source generator under `analyzers/dotnet/cs` plus its `buildTransitive` targets. The CI `pack`
-job enforces this.
+job enforces this. The two `LinKit.Engine.*` bundles ship a `buildTransitive` guard instead:
+`LINKITENGINE001` warns when a project references the bundle and individual LinKit packages at the
+same time, which is the usual origin of an NU1605 downgrade error.
+
+The two `LinKit.Engine.*` bundles are the one exception to independent versioning: they carry no
+code, so their `<Version>` must equal the `LinKit.Core` version in the same commit. A bundle packed
+at any other version would pin an older dependency set while claiming to describe the new release,
+and the publish workflow fails the release instead of allowing that.
+
+They differ from every other package in one more way: their dependency list _is_ the package, so it
+must not change silently. `ci.yml` compares each bundle's packed dependencies against its profile
+and fails on a difference, and `publish.yml` fails when a bundle version does not match the
+`LinKit.Core` version that was built.
+
+## Version policy
+
+- A package that changes public API in a breaking way takes a major bump.
+- When any package takes a major bump, `LinKit.Core` takes a major bump in the same release, and so
+  do both `LinKit.Engine.*` bundles.
+- The bundles name a release line, not the semantic version of their children. Without that rule a
+  consumer pinned to `LinKit.Engine.Monolith 4.1.5` could receive a breaking `LinKit.Data 3.0.0`
+  through what looked like a patch upgrade.
+- Everything else is a normal patch or minor bump and needs no coordination.
 
 ## 2. Push
 
@@ -49,7 +71,7 @@ Get-ChildItem artifacts/packages/*.snupkg |
 directory, validates every package, pushes to nuget.org using the `NUGET_API_KEY` repository
 secret, and creates a GitHub release. Prefer this over publishing by hand.
 
-The validation is per package, because the twelve packages version independently:
+The validation is per package, because the fourteen packages version independently:
 
 - the file name must match the `id` and `version` inside the package's own nuspec;
 - the version must not be older than the one already published on nuget.org (an equal version is

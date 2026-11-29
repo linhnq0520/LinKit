@@ -1,3 +1,6 @@
+using System.Runtime.ExceptionServices;
+using System.Threading;
+
 namespace LinKit.Core.Messaging;
 
 /// <summary>
@@ -206,9 +209,21 @@ public static class MessageConsumeInterceptors
                     entered.Add(scope);
             }
         }
-        catch
+        catch (Exception enterException)
         {
-            Dispose(entered);
+            try
+            {
+                Dispose(entered);
+            }
+            catch (Exception disposeException)
+            {
+                throw new AggregateException(
+                    "An interceptor failed to enter and cleanup of earlier interceptor scopes also failed.",
+                    enterException,
+                    disposeException
+                );
+            }
+
             throw;
         }
         return new CompositeScope(entered);
@@ -216,13 +231,35 @@ public static class MessageConsumeInterceptors
 
     private static void Dispose(List<IDisposable> scopes)
     {
+        List<Exception>? exceptions = null;
         for (var i = scopes.Count - 1; i >= 0; i--)
-            scopes[i].Dispose();
+        {
+            try
+            {
+                scopes[i].Dispose();
+            }
+            catch (Exception ex)
+            {
+                (exceptions ??= []).Add(ex);
+            }
+        }
+
+        if (exceptions is { Count: 1 })
+            ExceptionDispatchInfo.Capture(exceptions[0]).Throw();
+        if (exceptions is { Count: > 1 })
+            throw new AggregateException("Multiple interceptor scopes failed to dispose.", exceptions);
     }
 
     private sealed class CompositeScope(List<IDisposable> scopes) : IDisposable
     {
-        public void Dispose() => MessageConsumeInterceptors.Dispose(scopes);
+        private List<IDisposable>? _scopes = scopes;
+
+        public void Dispose()
+        {
+            List<IDisposable>? scopes = Interlocked.Exchange(ref _scopes, null);
+            if (scopes is not null)
+                MessageConsumeInterceptors.Dispose(scopes);
+        }
     }
 }
 

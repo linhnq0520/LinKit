@@ -188,10 +188,16 @@ public class Result
     /// <param name="validationErrors">One entry per failed property.</param>
     /// <param name="errorMessage">Summary message returned to the caller.</param>
     /// <returns>A failed <see cref="Result"/> whose <see cref="ValidationErrors"/> contains the details.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="validationErrors"/> or <paramref name="errorMessage"/> is <see langword="null"/>.</exception>
     public static Result Invalid(
         IEnumerable<ValidationError> validationErrors,
         string errorMessage = "Validation failed"
-    ) => new(false, ResultStatus.BadRequest, errorMessage, "ValidationError", validationErrors);
+    )
+    {
+        ArgumentNullException.ThrowIfNull(validationErrors);
+        ArgumentNullException.ThrowIfNull(errorMessage);
+        return new(false, ResultStatus.BadRequest, errorMessage, "ValidationError", validationErrors);
+    }
 
     /// <summary>
     /// Creates a validation failure result for a single property.
@@ -199,14 +205,19 @@ public class Result
     /// <param name="propertyName">Name of the property that failed validation.</param>
     /// <param name="errorMessage">Human readable description of the failure.</param>
     /// <returns>A failed <see cref="Result"/> whose <see cref="ValidationErrors"/> contains one entry.</returns>
-    public static Result Invalid(string propertyName, string errorMessage) =>
-        new(
+    /// <exception cref="ArgumentNullException"><paramref name="propertyName"/> or <paramref name="errorMessage"/> is <see langword="null"/>.</exception>
+    public static Result Invalid(string propertyName, string errorMessage)
+    {
+        ArgumentNullException.ThrowIfNull(propertyName);
+        ArgumentNullException.ThrowIfNull(errorMessage);
+        return new(
             false,
             ResultStatus.BadRequest,
             errorMessage,
             "ValidationError",
             new[] { new ValidationError(propertyName, errorMessage) }
         );
+    }
 }
 
 /// <summary>
@@ -329,10 +340,16 @@ public class Result<T> : Result
     /// <param name="validationErrors">One entry per failed property.</param>
     /// <param name="errorMessage">Summary message returned to the caller.</param>
     /// <returns>A failed <see cref="Result{T}"/> whose <see cref="Result.ValidationErrors"/> contains the details.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="validationErrors"/> or <paramref name="errorMessage"/> is <see langword="null"/>.</exception>
     public static new Result<T> Invalid(
         IEnumerable<ValidationError> validationErrors,
         string errorMessage = "Validation failed"
-    ) => new(ResultStatus.BadRequest, errorMessage, "ValidationError", validationErrors);
+    )
+    {
+        ArgumentNullException.ThrowIfNull(validationErrors);
+        ArgumentNullException.ThrowIfNull(errorMessage);
+        return new(ResultStatus.BadRequest, errorMessage, "ValidationError", validationErrors);
+    }
 
     /// <summary>
     /// Creates a typed validation failure result for a single property.
@@ -340,13 +357,18 @@ public class Result<T> : Result
     /// <param name="propertyName">Name of the property that failed validation.</param>
     /// <param name="errorMessage">Human readable description of the failure.</param>
     /// <returns>A failed <see cref="Result{T}"/> whose <see cref="Result.ValidationErrors"/> contains one entry.</returns>
-    public static new Result<T> Invalid(string propertyName, string errorMessage) =>
-        new(
+    /// <exception cref="ArgumentNullException"><paramref name="propertyName"/> or <paramref name="errorMessage"/> is <see langword="null"/>.</exception>
+    public static new Result<T> Invalid(string propertyName, string errorMessage)
+    {
+        ArgumentNullException.ThrowIfNull(propertyName);
+        ArgumentNullException.ThrowIfNull(errorMessage);
+        return new(
             ResultStatus.BadRequest,
             errorMessage,
             "ValidationError",
             new[] { new ValidationError(propertyName, errorMessage) }
         );
+    }
 
     /// <summary>
     /// Converts a payload into a successful <see cref="Result{T}"/>, allowing <c>return value;</c> in handlers.

@@ -68,8 +68,10 @@ Get-ChildItem artifacts/packages/*.snupkg |
 ## 3. Automated path
 
 `.github/workflows/publish.yml` runs on a `v*.*.*` tag: it builds, tests, packs into an empty
-directory, validates every package, pushes to nuget.org using the `NUGET_API_KEY` repository
-secret, and creates a GitHub release. Prefer this over publishing by hand.
+directory, validates every package, authenticates to nuget.org via **Trusted Publishing (OIDC)**
+(`NuGet/login@v1` in the `Production` GitHub Environment using the `NUGET_USER` repository
+variable — no static `NUGET_API_KEY` secret required), pushes the packages, and creates a GitHub
+release. Prefer this over publishing by hand.
 
 The validation is per package, because the fourteen packages version independently:
 

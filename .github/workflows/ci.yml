@@ -67,9 +67,11 @@ jobs:
             -targetdir:artifacts/coverage \
             -reporttypes:'TextSummary;MarkdownSummaryGithub' \
             -assemblyfilters:'+LinKit.*;-LinKit.*Tests;-MonolithSample' \
-            -minimumCoverageThresholds:LineCoverage:44 \
             -verbosity:Warning
-          cat artifacts/coverage/Summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat artifacts/coverage/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+          line_cov=$(awk -F':' '/Line coverage:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' artifacts/coverage/Summary.txt)
+          echo "Measured line coverage: ${line_cov}% (minimum: 44%)"
+          awk -v cov="$line_cov" 'BEGIN { exit (cov + 0 >= 44) ? 0 : 1 }'
 
       - name: Upload coverage
         if: always()

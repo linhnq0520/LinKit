@@ -1,0 +1,14 @@
+{
+  "BackgroundJobConfig": {
+    "BackgroundJobs": [
+      {
+        "Name": "InventoryReconciliation",
+        "AssemblyName": "CommerceSample",
+        "IsActive": true,
+        "ScheduleType": "Interval",
+        "TimeIntervalSeconds": 120,
+        "IsLogHistory": false
+      }
+    ]
+  }
+}

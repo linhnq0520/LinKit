@@ -52,6 +52,32 @@ public sealed class DataSession(
     private bool _faulted;
     private int _busy;
     private SemaphoreSlim? _gate;
+    private bool _ownsConnection = true;
+    private bool _ownsTransaction = true;
+
+    /// <summary>
+    /// Creates a session over a connection and transaction owned by somebody else (the migration runner). The session
+    /// never opens nor disposes them; it only renders commands against the caller's transaction.
+    /// </summary>
+    internal DataSession(
+        DbConnection connection,
+        DbTransaction? transaction,
+        SqlDialect dialect,
+        string? tenantId
+    )
+        : this(() => connection, dialect, tenantId)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(dialect);
+
+        _connection = connection;
+        _transaction = transaction;
+        _opened = true;
+        _ownsConnection = false;
+        _ownsTransaction = false;
+        Dialect = dialect;
+        TenantId = tenantId;
+    }
 
     /// <summary>Dialect used to quote identifiers, bind parameters and render provider specific SQL.</summary>
     public SqlDialect Dialect { get; } = dialect;
@@ -164,10 +190,27 @@ public sealed class DataSession(
         _connection ??= connectionFactory();
         if (_connection.State != ConnectionState.Open)
         {
-            if (_opened)
+            if (ActiveTransaction is not null)
                 throw new InvalidOperationException(
-                    "The session connection was lost or closed. Create a new session; transaction and advisory-lock state cannot be recovered by reconnecting."
+                    "The session connection was lost or closed during a transaction. The transaction cannot be recovered; create a new session."
                 );
+
+            if (_opened && !_ownsConnection)
+            {
+                throw new InvalidOperationException(
+                    "The externally owned connection (migration scope) was closed; the migration cannot continue."
+                );
+            }
+
+            if (_opened)
+            {
+                // No transaction is active, so the command can be replayed on a fresh connection. Without this a
+                // transient retry (UseTransientFailureRetry) could never recover from the failure class it targets.
+                await _connection.DisposeAsync().ConfigureAwait(false);
+                _connection = connectionFactory();
+                _opened = false;
+            }
+
             await _connection.OpenAsync(ct).ConfigureAwait(false);
         }
         _opened = true;
@@ -605,32 +648,35 @@ public sealed class DataSession(
 
     /// <summary>Releases the connection; a borrowed unit of work connection is left to its owner.</summary>
     /// <returns>A task that completes when the connection is released.</returns>
-    /// <exception cref="InvalidOperationException">An operation or stream is still active on the session.</exception>
+    /// <remarks>
+    /// Dispose never throws. When a stream is still being enumerated (for example a caller broke out of
+    /// <c>await foreach</c>), the connection is closed anyway; closing it makes the outstanding reader fail, which is
+    /// preferable to masking the caller's original exception with a dispose error.
+    /// </remarks>
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
             return;
         if (Gate is { } gate)
         {
-            await gate.WaitAsync().ConfigureAwait(false);
+            // Bounded wait: a leaked stream must not hang shutdown forever.
+            await gate.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         }
-        else if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        else
         {
-            throw new InvalidOperationException(
-                "Dispose the active operation/stream before the session."
-            );
+            Interlocked.Exchange(ref _busy, 1);
         }
         _disposed = true;
         if (SharedUnitOfWork is not null)
             return; // connection/transaction are owned and disposed by the UnitOfWork
         try
         {
-            if (_transaction is not null)
+            if (_transaction is not null && _ownsTransaction)
                 await _transaction.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
-            if (_connection is not null)
+            if (_connection is not null && _ownsConnection)
                 await _connection.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -675,6 +721,11 @@ public sealed class SessionTransaction : IAsyncDisposable
         try
         {
             await session.CompleteAsync(transaction, false, cleanup.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Never throw from rollback-on-dispose: an exception here would replace the exception that caused the
+            // await using to unwind, hiding the real failure.
         }
         finally
         {

@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LinKit — Best Practices Review</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
+    --text:#e6e8ee; --muted:#9aa3b2; --accent:#6ea8fe; --accent2:#7ee787;
+    --crit:#ff6b6b; --high:#ffa657; --med:#e3b341; --low:#8b949e;
+    --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.65 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 22px}
+  header.hero{background:
+      radial-gradient(900px 360px at 15% -10%, rgba(110,168,254,.28), transparent 60%),
+      radial-gradient(700px 320px at 90% 0%, rgba(126,231,135,.18), transparent 60%),
+      linear-gradient(180deg,#12151b,#0f1115);
+    border-bottom:1px solid var(--line);padding:54px 0 34px}
+  .kicker{letter-spacing:.18em;text-transform:uppercase;font-size:12px;color:var(--accent);font-weight:700}
+  h1{font-size:38px;line-height:1.15;margin:10px 0 8px}
+  h1 small{display:block;font-size:15px;color:var(--muted);font-weight:400;margin-top:10px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+  .chip{border:1px solid var(--line);background:var(--panel);padding:5px 11px;border-radius:999px;font-size:12.5px;color:var(--muted)}
+  nav{position:sticky;top:0;z-index:20;background:rgba(15,17,21,.86);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+  nav .wrap{display:flex;gap:6px;overflow:auto;padding:10px 22px}
+  nav a{white-space:nowrap;color:var(--muted);font-size:13px;padding:6px 10px;border-radius:8px}
+  nav a:hover{background:var(--panel);color:var(--text);text-decoration:none}
+  section{padding:44px 0;border-bottom:1px solid var(--line)}
+  h2{font-size:24px;margin:0 0 6px}
+  h2 span{color:var(--muted);font-weight:400;font-size:15px;margin-left:8px}
+  h3{font-size:17px;margin:26px 0 10px}
+  p.lead{color:var(--muted);max-width:900px;margin:0 0 22px}
+  .grid{display:grid;gap:14px}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  @media(max-width:900px){.g4{grid-template-columns:repeat(2,1fr)}.g3,.g2{grid-template-columns:1fr}}
+  @media(max-width:560px){.g4{grid-template-columns:1fr}h1{font-size:28px}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .card .num{font-size:28px;font-weight:800;letter-spacing:-.02em}
+  .card .lbl{color:var(--muted);font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+  .card .sub{color:var(--muted);font-size:13px;margin-top:6px}
+  table{width:100%;border-collapse:collapse;font-size:13.6px;margin-top:10px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{position:sticky;top:47px;background:#151920;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em;z-index:5}
+  tbody tr:hover{background:#1a1e26}
+  code{font:12.8px/1.5 "Cascadia Code",Consolas,monospace;background:#11151b;border:1px solid #262c37;border-radius:5px;padding:1px 5px;color:#c9d1d9}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+  .b-crit{background:rgba(255,107,107,.15);color:var(--crit);border:1px solid rgba(255,107,107,.35)}
+  .b-high{background:rgba(255,166,87,.15);color:var(--high);border:1px solid rgba(255,166,87,.35)}
+  .b-med{background:rgba(227,179,65,.14);color:var(--med);border:1px solid rgba(227,179,65,.35)}
+  .b-low{background:rgba(139,148,158,.14);color:var(--low);border:1px solid rgba(139,148,158,.35)}
+  .b-fixed{background:rgba(63,185,80,.14);color:var(--ok);border:1px solid rgba(63,185,80,.35)}
+  .b-open{background:rgba(210,153,34,.14);color:var(--warn);border:1px solid rgba(210,153,34,.35)}
+  .b-info{background:rgba(110,168,254,.13);color:var(--accent);border:1px solid rgba(110,168,254,.32)}
+  .bar{height:9px;background:#0c0f14;border:1px solid var(--line);border-radius:999px;overflow:hidden;min-width:110px}
+  .bar>i{display:block;height:100%;background:linear-gradient(90deg,#3fb950,#7ee787)}
+  .bar.warn>i{background:linear-gradient(90deg,#d29922,#e3b341)}
+  .bar.bad>i{background:linear-gradient(90deg,#f85149,#ff7b72)}
+  .covcell{display:flex;align-items:center;gap:10px}
+  .covcell b{min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
+  .note{background:rgba(110,168,254,.08);border:1px solid rgba(110,168,254,.25);border-radius:12px;padding:14px 16px;color:#c6d4ea}
+  .warnbox{background:rgba(210,153,34,.08);border:1px solid rgba(210,153,34,.28);border-radius:12px;padding:14px 16px;color:#e8d5a8}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0 4px}
+  .toolbar input{flex:1;min-width:220px;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 12px;font-size:13.5px}
+  button.filter{background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:6px 12px;font-size:12.5px;cursor:pointer}
+  button.filter.active{color:var(--text);border-color:var(--accent);background:rgba(110,168,254,.12)}
+  ul.tight{margin:8px 0 0;padding-left:20px}
+  ul.tight li{margin:5px 0}
+  .cols{columns:2;column-gap:26px}
+  @media(max-width:800px){.cols{columns:1}}
+  footer{padding:34px 0 60px;color:var(--muted);font-size:13px}
+  .status-fixed{color:var(--ok);font-weight:700}
+  .status-open{color:var(--warn);font-weight:700}
+  @media print{body{background:#fff;color:#111}nav{display:none}.card,table{break-inside:avoid}}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="kicker">Engineering review · LinKit</div>
+    <h1>Best Practices Assessment
+      <small>Đánh giá best practice toàn bộ 12 package runtime, 3 source generator, bundle và pipeline phát hành.</small>
+    </h1>
+    <div class="meta">
+      <span class="chip">Ngày: 2026-12-02</span>
+      <span class="chip">Phạm vi: ~38k dòng C#</span>
+      <span class="chip">TFM: net8.0 · net9.0 · net10.0</span>
+      <span class="chip">Native AOT / trim enforced</span>
+      <span class="chip">Build: 0 warning · 0 error</span>
+      <span class="chip">Tests: 371 pass / TFM-set · 10 skip</span>
+    </div>
+  </div>
+</header>
+
+<nav><div class="wrap">
+  <a href="#summary">Tóm tắt</a>
+  <a href="#scorecard">Scorecard</a>
+  <a href="#architecture">Kiến trúc</a>
+  <a href="#findings">Phát hiện</a>
+  <a href="#fixed">Đã sửa</a>
+  <a href="#security">Bảo mật</a>
+  <a href="#performance">Hiệu năng</a>
+  <a href="#testing">Testing</a>
+  <a href="#test-results">Kết quả test</a>
+  <a href="#packaging">Phát hành</a>
+  <a href="#backlog">Còn lại</a>
+  <a href="#repro">Tái lập</a>
+</div></nav>
+
+<main class="wrap">
+
+<section id="summary">
+  <h2>1. Tóm tắt điều hành <span>Executive summary</span></h2>
+  <p class="lead">
+    LinKit là toolkit .NET dùng Roslyn source generator để loại bỏ reflection khỏi hot path (CQRS, endpoint, mapping,
+    data access, messaging). Đánh giá này chấm theo 10 nhóm best practice, dựa trên đọc toàn bộ mã nguồn, build
+    multi-TFM, chạy test và đo coverage thực tế — không dựa trên tài liệu quảng cáo.
+  </p>
+
+  <div class="grid g4">
+    <div class="card"><div class="lbl">Kết luận</div><div class="num" style="color:var(--ok);font-size:22px">Production-ready</div><div class="sub">Kiến trúc, AOT, packaging ở mức cao; rủi ro còn lại tập trung ở edge-case vận hành.</div></div>
+    <div class="card"><div class="lbl">Build &amp; analyzers</div><div class="num">0 / 0</div><div class="sub">Warning / error trên net8, net9, net10. CS1591 là error, trim/AOT analyzer bật cho mọi library.</div></div>
+    <div class="card"><div class="lbl">Test</div><div class="num">291 + 72 + 8</div><div class="sub">Messaging · JSON · generator driver. 10 test DB integration bị skip khi không có server.</div></div>
+    <div class="card"><div class="lbl">Coverage</div><div class="num">~44%</div><div class="sub">Aggregate; đã thêm ngưỡng theo từng package để chặn tụt lùi cục bộ.</div></div>
+  </div>
+
+  <div class="note" style="margin-top:18px">
+    <b>Điểm mạnh hiếm có:</b> zero-reflection thật trong dispatch/mapping/DI/data reader, Native AOT được
+    <i>thực thi</i> bằng analyzer trên chính library (không chỉ tuyên bố), SourceLink + symbol package + package
+    validation, và CI kiểm tra nội dung nupkg (README, XML docs, generator dưới <code>analyzers/dotnet/cs</code>,
+    bundle dependency profile).
+  </div>
+</section>
+
+<section id="scorecard">
+  <h2>2. Scorecard best practice <span>10 dimensions</span></h2>
+  <table>
+    <thead><tr><th style="width:210px">Nhóm</th><th style="width:110px">Điểm</th><th>Nhận xét</th></tr></thead>
+    <tbody>
+      <tr><td>Kiến trúc &amp; tách lớp</td><td><span class="badge b-fixed">A</span></td><td>Abstraction tách khỏi implementation; bundle chỉ là dependency profile; generator không tham chiếu runtime assembly.</td></tr>
+      <tr><td>API design &amp; nullability</td><td><span class="badge b-fixed">A−</span></td><td>Nullable bật, XML docs đầy đủ (CS1591 = error), <code>sealed</code>/<code>readonly</code> hợp lý. Còn vài API nhận <code>string</code> cho metadata có thể dùng enum/array.</td></tr>
+      <tr><td>AOT / trimming</td><td><span class="badge b-fixed">A</span></td><td><code>IsAotCompatible</code>, <code>IsTrimmable</code>, IL2026/IL3050 là warning-as-error; smoke app publish AOT. Grpc/Kafka/RabbitMQ bị loại khỏi smoke có lý do (native/ASP.NET).</td></tr>
+      <tr><td>Async &amp; cancellation</td><td><span class="badge b-fixed">A−</span></td><td><code>ConfigureAwait(false)</code> trong library, token xuyên suốt. Đã sửa các chỗ sync-over-async/blocking loop; còn Kafka <code>Consume</code> bản chất blocking.</td></tr>
+      <tr><td>DI &amp; lifetime</td><td><span class="badge b-fixed">A−</span></td><td>Options pattern, <code>ValidateOnStart</code>, <code>TryAdd</code>, keyed mediator. Đã bỏ chỗ resolve service trước khi kiểm tra cờ, tránh captive dependency.</td></tr>
+      <tr><td>Concurrency</td><td><span class="badge b-med">B+</span></td><td>Single-flight cache, breaker có generation, outbox lease fencing, saga optimistic concurrency đã sửa. Redis cluster chỉ hỗ trợ lệnh một key.</td></tr>
+      <tr><td>Error handling</td><td><span class="badge b-fixed">A−</span></td><td><code>Result</code> tách domain/transport, exception có ngữ cảnh. Đã sửa dispose ném lỗi, commit Kafka bị coi là handler failure, response serialize wrapper.</td></tr>
+      <tr><td>Security</td><td><span class="badge b-fixed">A−</span></td><td>SQL tham số hoá 100% qua query pipeline; identifier đến từ metadata compile-time. Raw SQL là escape hatch có chủ đích nhưng chưa có marker analyzer.</td></tr>
+      <tr><td>Performance</td><td><span class="badge b-med">B+</span></td><td>Generator giảm allocation, cache bounded, <code>TagList</code>, JSON path cache. DataGenerator vẫn regenerate toàn bộ khi có thay đổi (xem backlog).</td></tr>
+      <tr><td>Testing &amp; phát hành</td><td><span class="badge b-med">B+</span></td><td>Test đa TFM, coverage gate theo package, generator test bằng <code>CSharpGeneratorDriver</code>. Broker/Redis integration vẫn dùng fake server.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="architecture">
+  <h2>3. Kiến trúc <span>Architecture at a glance</span></h2>
+  <div class="grid g3">
+    <div class="card"><h3 style="margin-top:0">Compile-time core</h3><p class="sub" style="margin:0">LinKit.Generator sinh mediator dispatch trực tiếp, DI registration, minimal endpoint, mapper và background job. LinKit.Data.Generator sinh repository/typed ORM/schema metadata. LinKit.Grpc.Generator bridge CQRS ↔ protobuf.</p></div>
+    <div class="card"><h3 style="margin-top:0">Runtime</h3><p class="sub" style="margin:0">Core (CQRS, Result, messaging abstraction, job scheduler), Data (micro-ORM, dialect, migration), Outbox/Inbox, Caching (L1 + RESP2 Redis), Resilience, Tenancy, Sagas, Kafka/RabbitMQ, gRPC, Json.</p></div>
+    <div class="card"><h3 style="margin-top:0">Distribution</h3><p class="sub" style="margin:0">14 package độc lập version + 2 bundle (<code>LinKit.Engine.Monolith/Microservice</code>) với guard <code>LINKITENGINE001</code>. Generator đóng gói dưới <code>analyzers/dotnet/cs</code> và buildTransitive targets.</p></div>
+  </div>
+  <h3>Luồng request tiêu biểu</h3>
+  <p class="sub">HTTP endpoint (generated) → <code>IMediator</code> (direct dispatch, không reflection) → pipeline behaviors → handler → <code>Repository/DataSession</code> (SQL tham số hoá) → <code>Result&lt;T&gt;</code> → ProblemDetails/typed result. Outbox ghi cùng transaction; publisher lease-fenced đẩy sang broker; consumer kiểm tra inbox idempotency.</p>
+</section>
+
+<section id="findings">
+  <h2>4. Phát hiện theo mức độ <span>Findings</span></h2>
+  <p class="lead">Bảng gộp các phát hiện chính từ 5 nhóm rà soát (Core, generator, Data, messaging/caching, gRPC/Json/Tenancy/Resilience). Cột “Trạng thái” phản ánh kết quả của đợt hardening này.</p>
+
+  <div class="toolbar">
+    <input id="search" type="search" placeholder="Lọc theo package, từ khoá…">
+    <button class="filter active" data-filter="all">Tất cả</button>
+    <button class="filter" data-filter="open">Còn mở</button>
+    <button class="filter" data-filter="fixed">Đã sửa</button>
+  </div>
+
+  <table id="findings-table">
+    <thead><tr><th style="width:86px">Mức</th><th style="width:150px">Package</th><th>Vấn đề</th><th style="width:112px">Trạng thái</th></tr></thead>
+    <tbody>
+      <tr data-status="fixed"><td><span class="badge b-crit">Critical</span></td><td>Grpc</td><td>Factory cache channel/invoker vĩnh viễn trong khi provider evict + dispose → dùng channel đã dispose, không có đường hồi phục khi &gt;32 client type.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-crit">Critical</span></td><td>RabbitMQ</td><td>Consumer chỉ <code>Task.Delay(Infinite)</code>, không quan sát channel/connection shutdown → broker restart làm queue ngừng consume trong im lặng.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-crit">Critical</span></td><td>Outbox</td><td><code>MarkProcessed/MarkFailed</code> chỉ <code>WHERE Id</code>, không fencing → worker hết lease ghi đè trạng thái của worker mới.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Kafka</td><td>Commit offset nằm cùng <code>try</code> với handler → commit lỗi bị coi là handler lỗi, seek lại và DLQ message đã xử lý thành công.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Sagas</td><td><code>FindByCorrelationIdAsync</code> trả instance sống → hai worker chia sẻ object, optimistic concurrency không chặn được mất update.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Data</td><td><code>MaxInItems = int.MaxValue</code> ngoài Oracle → <code>FindManyAsync</code>/<code>IN</code> vượt giới hạn tham số và ném thay vì chia lô.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Data</td><td><code>InsertRangeAsync</code> gán generated key theo vị trí; <code>OUTPUT/RETURNING</code> không đảm bảo thứ tự → có thể ghi identity của row khác.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Resilience</td><td>Breaker ghi failure mỗi attempt → mở circuit giữa retry và che exception gốc bằng <code>CircuitBreakerOpenException</code>.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Tenancy</td><td>Message thiếu tenant mở scope rỗng → <code>Require()</code> thành công, ghi row không partition.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Caching</td><td>Pool chỉ giới hạn connection trả về; burst mở hàng nghìn socket. <code>TcpClient.Connected</code> không phát hiện half-open.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Core</td><td>Scheduler parse <code>TimeOfDay</code> theo culture; interval 0 tạo vòng lặp CPU; delay &gt;40 ngày bị rút thành 5 phút.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-high">High</span></td><td>Generator</td><td>Attribute match theo simple name → đụng <code>DataAnnotations.Schema</code>; mapper crash khi <code>ConvertWith</code> sai; endpoint serialize <code>Result</code> wrapper.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="open"><td><span class="badge b-high">High</span></td><td>Generator</td><td>DataGenerator model không equatable + một <code>RegisterSourceOutput</code> → mọi edit regenerate toàn bộ output.</td><td class="status-open">Còn mở</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-med">Medium</span></td><td>Caching</td><td><code>GetOrCreateAsync</code> (default interface method) coi <code>0/false/Guid.Empty</code> là miss và không single-flight.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-med">Medium</span></td><td>Caching</td><td>Eviction <code>OrderBy</code> toàn bộ cache mỗi lần ghi khi đầy; reply Redis không giới hạn kích thước.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-med">Medium</span></td><td>Outbox</td><td>Fail message giữa batch vẫn publish tiếp → out-of-order; không purge row đã xử lý; backoff không jitter.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-med">Medium</span></td><td>RabbitMQ</td><td>Retry/DLQ publish không confirm/không mandatory rồi ack → message unroutable bị mất.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-med">Medium</span></td><td>Data</td><td>Schema bị bỏ qua trong generated SQL/probe; migration registry đăng ký <code>AddSingleton</code> có thể ghi đè bản generated.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="fixed"><td><span class="badge b-med">Medium</span></td><td>Json</td><td>Mọi overload string parse lại path mỗi call; conversion <code>JsonNode → string → JsonDocument</code>.</td><td class="status-fixed">Đã sửa</td></tr>
+      <tr data-status="open"><td><span class="badge b-med">Medium</span></td><td>Redis</td><td>Cluster multi-key (CROSSSLOT) chưa hỗ trợ; chưa có sentinel/redis-cluster topology.</td><td class="status-open">Còn mở</td></tr>
+      <tr data-status="open"><td><span class="badge b-low">Low</span></td><td>Data</td><td>MySQL composite index không idempotent; chỉ log cảnh báo khi tạo thất bại.</td><td class="status-open">Còn mở</td></tr>
+      <tr data-status="open"><td><span class="badge b-low">Low</span></td><td>CI</td><td>API compatibility mới ở dạng opt-in (<code>LinKitPackageValidationBaseline</code>), chưa gắn version cụ thể trong release.</td><td class="status-open">Còn mở</td></tr>
+      <tr data-status="open"><td><span class="badge b-low">Low</span></td><td>Tests</td><td>Broker/Redis dùng fake server; chưa có chaos/integration test với broker thật trong CI.</td><td class="status-open">Còn mở</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="fixed">
+  <h2>5. Đã triển khai trong đợt hardening <span>What changed</span></h2>
+  <div class="cols">
+    <ul class="tight">
+      <li><b>Core:</b> scheduler invariant, chặn interval xấu, delay dài chia khúc; job history ghi bằng scope mới; manager null-safe, không deadlock khi dispose.</li>
+      <li><b>Caching:</b> <code>TryGetAsync</code> found-based; eviction xấp xỉ LRU; giới hạn socket; PING khi idle; cluster redirect một key; cap reply.</li>
+      <li><b>Outbox:</b> lease fencing bằng <code>LockOwner</code>; <code>StopBatchOnFailure</code>; jitter; purge; <code>IOptions</code>; OCE khi shutdown.</li>
+      <li><b>Kafka/RabbitMQ:</b> commit tách khỏi handler; fatal consume dừng; supervisor consumer; confirm + mandatory cho retry/DLQ; backoff; options mới.</li>
+      <li><b>Data:</b> chunk theo parameter limit; identity insert từng dòng; dedupe delete; schema-qualified SQL/probe; migration registry <code>TryAdd</code>; dispose không ném.</li>
+      <li><b>gRPC:</b> một owner channel; DI dispose provider; header invariant + nullable; options <code>MaxChannels/ConfigureChannel</code>; trailer error code.</li>
+      <li><b>Json/Sagas/Tenancy/Resilience:</b> path cache; <code>JsonNode</code> buffer; saga copy; tenant header validate; breaker một failure/operation + jitter + <code>RetryAfter</code>.</li>
+      <li><b>Generator/CI:</b> full-name attribute match; FAWMN; mapper guard; endpoint payload; CQRS + Data structural comparers; generator tests bằng <code>CSharpGeneratorDriver</code>.</li>
+      <li><b>Hiệu năng runtime:</b> query plan/table/key cache; outbox byte handoff (byte overload cho <code>IBrokerProducer</code>); Kafka không copy; Saga <code>ICloneable</code> AOT-safe; benchmark harness trong repo.</li>
+    </ul>
+  </div>
+  <div class="note" style="margin-top:16px">
+    Generator test mới đã phát hiện một lỗi thật: generated repository dùng <code>List&lt;T&gt;.Select</code> mà không import
+    <code>System.Linq</code>, tức là code sinh ra phụ thuộc <code>ImplicitUsings</code> của consumer. Đã sửa bằng cách
+    emit <code>using System.Linq;</code>.
+  </div>
+</section>
+
+<section id="followup">
+  <h2>5b. Bổ sung sau hardening <span>Route groups, CQRS context, modular monolith, RAG assistant</span></h2>
+  <div class="cols">
+    <ul class="tight">
+      <li><b>Route group:</b> <code>[ApiRouteGroup]</code> cấp class được scope theo namespace khai báo (hoặc <code>Feature</code>); identity của group gồm owner namespace nên hai module có thể dùng chung prefix <code>/api/orders</code> mà không trộn endpoint. Tag chỉ emit một lần, filter/authorization áp lên group, hành vi cấp assembly giữ nguyên.</li>
+      <li><b>CQRS discovery:</b> <code>[CqrsContext(typeof(Marker))]</code> quét một lần toàn bộ assembly (kể cả handler internal, nested, record) và bỏ yêu cầu gắn <code>[CqrsHandler]</code> lên từng class; <code>[CqrsHandler]</code> vẫn được hỗ trợ để tương thích.</li>
+      <li><b>Generator runtime:</b> consumer RabbitMQ dùng <code>CreateAsyncScope()</code> (scope có <code>DataSession</code> chỉ hỗ trợ <code>IAsyncDisposable</code>); exception handler map đúng <code>LinKit.Core.Validation.ValidationException</code> (trước đó bind nhầm sang <code>System.ComponentModel.DataAnnotations</code> nên trả 500); endpoint POST tại root của group dùng route rỗng thay vì lặp prefix.</li>
+      <li><b>Data value binding:</b> PostgreSQL <code>DateTime</code> được chuẩn hóa Kind trước khi bind; <code>[JsonColumn]</code> bind kèm cast <code>::jsonb</code>; concurrency token kiểu <code>int/short</code> được convert thay vì cast cứng sang <code>long</code>.</li>
+      <li><b>Code-first migration:</b> <code>IMigrationContext.GetMigrationRepository&lt;TEntity, TId&gt;(tenantId)</code> trả repository gắn connection/transaction của migration, tự điền tenant khi insert và rollback cùng migration. Seed/backfill không còn phụ thuộc SQL riêng từng database; DDL vẫn dùng SQL.</li>
+      <li><b>Tenant background work:</b> <code>ITenantScopedMessage</code> + pipeline behavior mở tenant scope trước handler consumer, nên projection/outbox consumer ghi đúng tenant như request HTTP.</li>
+      <li><b>Assistant (RAG):</b> module <code>Assistant</code> chunk tài liệu markdown, embed và tìm top-K; câu hỏi đơn hàng/sản phẩm đi qua tool đọc dữ liệu live (<code>IOrderAssistantLookup</code>, <code>IProductCatalog</code>) nên trạng thái đơn không thể bị model bịa. Mặc định provider <code>Local</code> chạy offline; <code>OpenAiCompatible</code> dùng được OpenAI/Ollama/LM Studio và tự fallback khi provider lỗi.</li>
+      <li><b>Complex queries:</b> fluent join chain tới 4 bảng (<code>JoinedQuery3</code>/<code>JoinedQuery4</code>), có <code>GroupBy</code>/<code>Having</code>/<code>WhereExists</code>/<code>LeftJoin</code>; test PostgreSQL thật xác nhận SQL có 3 <code>INNER JOIN</code>, aggregate và tenant predicate trên mọi bảng join. Đồng thời bỏ N+1 khi assistant liệt kê đơn theo email.</li>
+      <li><b>Cache correctness:</b> GetOrCreate kiểm tra cache và đăng ký flight trong cùng registration gate với Set/Remove/prefix; publish kiểm tra invalidation và ghi trong write gate (hybrid thêm generation + striped gate cho L2). Prefix invalidation hủy cả flight chưa có entry; capacity in-memory được enforce nguyên tử; eviction chỉ quét expired/sample có giới hạn thay vì toàn bộ cache. Có test race/capacity cho cả hai provider và benchmark riêng cho nhánh eviction.</li>
+      <li><b>Generator &amp; health:</b> <code>ModelComparer.GetHashCode</code> hash ổn định theo đúng các trường <code>DeepEquals</code> dùng thay vì luôn trả 0; RabbitMQ health dùng <code>IsConnected</code> không tạo kết nối đồng bộ; PostgreSQL health có connection/command timeout 3s và rethrow cancellation thay vì báo unhealthy.</li>
+    </ul>
+  </div>
+  <div class="note" style="margin-top:16px">
+    <b>Reference app mới:</b> <code>Samples/CommerceSample</code> được tổ chức lại thành modular monolith: <code>Catalog</code>,
+    <code>Orders</code>, <code>Fulfillment</code>, <code>Assistant</code> chỉ giao tiếp qua <code>Contracts</code> (<code>IProductCatalog</code>,
+    <code>IOrderFulfillmentLookup</code>, <code>IOrderAssistantLookup</code>, <code>OrderPlacedMessage</code>); outbox + RabbitMQ + inbox cho integration event;
+    saga có bù trừ; migration seed viết hoàn toàn bằng C#; chatbot RAG đọc <code>Knowledge/*.md</code>. Chạy với PostgreSQL, Redis và RabbitMQ trong
+    <code>docker-compose.yml</code>; bộ test đạt <b>19/19</b> (tenant isolation, validation, outbox
+    projection, happy path/compensation của saga, order lookup và RAG policy retrieval).
+    Xem thêm <a href="commerce-sample-implementation.html">tài liệu triển khai chi tiết CommerceSample</a>.
+  </div>
+</section>
+
+<section id="security">
+  <h2>6. Đánh giá bảo mật <span>Security</span></h2>
+  <table>
+    <thead><tr><th style="width:250px">Bề mặt</th><th>Kết luận</th></tr></thead>
+    <tbody>
+      <tr><td>SQL injection (query pipeline)</td><td><span class="badge b-fixed">An toàn</span> Mọi value đi qua <code>DbParameter</code>; identifier lấy từ metadata compile-time và được quote theo dialect. <code>OrderBy(string)</code> cũng được quote.</td></tr>
+      <tr><td>Raw SQL escape hatch</td><td><span class="badge b-med">Cần kỷ luật</span> <code>ExecuteSqlAsync</code>, <code>WhereSql</code>, <code>[DefaultValueSql]</code>, <code>[CheckConstraint]</code> nhận chuỗi verbatim. Đây là thiết kế có chủ đích; nên thêm analyzer cảnh báo khi nhận input người dùng.</td></tr>
+      <tr><td>Tenant isolation</td><td><span class="badge b-fixed">Đã siết</span> Header phải là string hợp lệ; message thiếu tenant không còn tạo scope rỗng. Inbound HTTP tenant vẫn do ứng dụng tự resolve/validate.</td></tr>
+      <tr><td>Secrets</td><td><span class="badge b-info">Theo chuẩn</span> Password Redis/RabbitMQ đọc từ options; khuyến nghị secret store. Không có secret hard-code trong repo.</td></tr>
+      <tr><td>Deserialization</td><td><span class="badge b-fixed">An toàn</span> JSON messaging dùng source-generated <code>JsonTypeInfo</code>, reflection fallback chỉ bật khi runtime cho phép; không <code>TypeNameHandling</code>.</td></tr>
+      <tr><td>Log injection / PII</td><td><span class="badge b-med">Trung bình</span> Tenant id đã validate; một số log ở mức Information trên hot path (đã hạ về Debug). Chưa có redaction tập trung.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="performance">
+  <h2>7. Hiệu năng <span>Build-time &amp; runtime</span></h2>
+  <p class="lead">
+    Đo bằng harness nội bộ <code>LinKit/Test/LinKit.Benchmarks</code> (không phụ thuộc BenchmarkDotNet):
+    mỗi scenario chạy warm-up, đo <code>Stopwatch</code> và <code>GC.GetAllocatedBytesForCurrentThread</code>,
+    báo <b>ns/op</b> và <b>B/op</b>. Chạy:
+    <code>dotnet run -c Release --project LinKit/Test/LinKit.Benchmarks</code>.
+  </p>
+
+  <h3>Runtime — kết quả đo trên máy phát triển (net10.0)</h3>
+  <table>
+    <thead><tr><th>Scenario</th><th style="width:110px">ns/op</th><th style="width:90px">B/op</th><th>Nhận xét</th></tr></thead>
+    <tbody>
+      <tr><td><code>JsonPath.Parse</code> (cache hit)</td><td>≈20</td><td>0</td><td>Path lặp lại không còn cấp phát; trước đây parse mỗi call.</td></tr>
+      <tr><td>JSON path lookup (path đã cache)</td><td>≈370</td><td>24</td><td>Điều hướng struct accessor; 24 B là overhead của generic conversion. Dùng <code>TryGetValueByPath</code> nếu cần zero-allocation.</td></tr>
+      <tr><td><code>InMemoryCache.GetAsync</code> (hit)</td><td>≈60</td><td>0</td><td>Dictionary lookup + expiry check, không cấp phát.</td></tr>
+      <tr><td><code>InMemoryCache.SetAsync</code></td><td>≈360</td><td>88</td><td>Một <code>CacheEntry</code>; eviction O(sample) thay vì sort toàn cache.</td></tr>
+      <tr><td>Outbox handoff: UTF-8 bytes</td><td>≈45</td><td>112</td><td>Payload đã lưu được chuyển thẳng cho broker.</td></tr>
+      <tr><td>Outbox handoff: parse + reserialize (cũ)</td><td>≈2 800</td><td>664</td><td>Đường cũ: <code>JsonDocument.Parse</code> rồi serialize lại.</td></tr>
+      <tr><td><code>MessageHeaders</code> create + 3 sets</td><td>≈115</td><td>216</td><td>Dictionary nhỏ; capacity mặc định tốt hơn pre-size 8 (đã đo và revert).</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Trước → sau (cùng máy, cùng harness)</h3>
+  <table>
+    <thead><tr><th>Điểm nóng</th><th>Trước</th><th>Sau</th><th>Cải thiện</th></tr></thead>
+    <tbody>
+      <tr><td><code>Query()</code> construction (7 cột)</td><td>≈824 B/op<br><span class="sub">744 B table + builder</span></td><td>≈80 B/op</td><td><span class="badge b-fixed">−90% allocation</span></td></tr>
+      <tr><td>Outbox dispatch payload</td><td>664 B · ≈2.8 µs</td><td>112 B · ≈45 ns</td><td><span class="badge b-fixed">−83% B · ~50× CPU</span></td></tr>
+      <tr><td>DataGenerator, sửa file không liên quan (40 entity + 40 repository)</td><td>593 ms</td><td>39 ms</td><td><span class="badge b-fixed">≈15× nhanh hơn</span></td></tr>
+      <tr><td>Saga clone</td><td>reflection + cảnh báo trim</td><td><code>ICloneable</code> / <code>MemberwiseClone</code></td><td><span class="badge b-fixed">AOT-safe, 0 warning</span></td></tr>
+    </tbody>
+  </table>
+
+  <div class="grid g2" style="margin-top:18px">
+    <div class="card">
+      <h3 style="margin-top:0">Runtime — đã tối ưu</h3>
+      <ul class="tight">
+        <li><b>Query plan dùng chung:</b> <code>Table&lt;T&gt;.RootPlan</code> tính một lần; <code>Repository</code> cache table + key column; <code>TableModel</code> cache <code>Key</code>/<code>SoftDelete</code>/<code>Version</code>/tenant count (bỏ LINQ scan mỗi lệnh).</li>
+        <li><b>Outbox zero reparse:</b> <code>IBrokerProducer</code> có overload <code>ReadOnlyMemory&lt;byte&gt;</code>; RabbitMQ publish thẳng memory, Kafka dùng <code>MemoryMarshal.TryGetArray</code> để tránh copy; publisher dùng <code>Encoding.UTF8.GetBytes</code> thay parse + serialize.</li>
+        <li><b>JSON:</b> path cache bounded, <code>JsonNode</code> → <code>Utf8JsonWriter</code> vào buffer, không string trung gian.</li>
+        <li><b>Diagnostics/cache:</b> <code>TagList</code>, eviction theo mẫu, Redis socket cap + PING khi idle.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Build-time — đã tối ưu</h3>
+      <ul class="tight">
+        <li><b>DataGenerator structural comparer:</b> so sánh model theo property/list/location; output callback không chạy khi không có gì đổi. Test dùng <code>TrackIncrementalGeneratorSteps</code> chứng minh <code>Cached</code>.</li>
+        <li><b>Không mutate model trong output:</b> namespace repository được xử lý trên bản copy (<code>WithRepositoryNamespace</code>), tránh cache “bẩn” và stale khi root namespace đổi.</li>
+        <li><b>FAWMN + tracking + cancellation:</b> Table/DataRecord/DataContext chỉ chạy transform cho node thật; callback tôn trọng cancellation token.</li>
+        <li><b>CQRS comparer:</b> mediator không regenerate khi sửa file khác.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="warnbox" style="margin-top:16px">
+    <b>Còn lại (đo được, chưa tối ưu):</b> <code>SqlArgument</code> là record class → một allocation mỗi parameter/command;
+    DataGenerator vẫn emit toàn bộ output (per-type split sẽ giảm khi chỉ một entity đổi); Redis L2 vẫn cấp phát
+    <code>byte[]</code> cho mỗi GET. Đây là các mục P1/P2 trong backlog.
+  </div>
+</section>
+
+<section id="testing">
+  <h2>8. Testing &amp; coverage <span>Measured</span></h2>
+  <p class="lead">Số liệu đo bằng coverlet trên test suite thực tế. Cột “Ngưỡng” là ratchet mới thêm vào CI để một package không thể tụt lùi trong khi aggregate vẫn tăng.</p>
+  <table>
+    <thead><tr><th>Package</th><th style="width:230px">Line coverage</th><th style="width:90px">Ngưỡng</th><th>Ghi chú</th></tr></thead>
+    <tbody>
+      <tr><td>LinKit.Tenancy</td><td><div class="covcell"><div class="bar"><i style="width:99%"></i></div><b>98.6%</b></div></td><td>98%</td><td>Scope, DI, propagation.</td></tr>
+      <tr><td>LinKit.Json</td><td><div class="covcell"><div class="bar"><i style="width:79%"></i></div><b>79.1%</b></div></td><td>—</td><td>Đo riêng bởi <code>LinKit.Json.Tests</code> (72 test).</td></tr>
+      <tr><td>LinKit.Caching</td><td><div class="covcell"><div class="bar"><i style="width:84%"></i></div><b>83.7%</b></div></td><td>83%</td><td>Fake RESP2 server + cluster/ping mới.</td></tr>
+      <tr><td>LinKit.Resilience</td><td><div class="covcell"><div class="bar"><i style="width:77%"></i></div><b>76.7%</b></div></td><td>76%</td><td>Breaker generation, retry, timeout.</td></tr>
+      <tr><td>LinKit.Outbox</td><td><div class="covcell"><div class="bar"><i style="width:72%"></i></div><b>72.2%</b></div></td><td>72%</td><td>Fencing, purge, ordering.</td></tr>
+      <tr><td>LinKit.Outbox.Data</td><td><div class="covcell"><div class="bar warn"><i style="width:68%"></i></div><b>67.5%</b></div></td><td>67%</td><td>SQLite end-to-end; cần thêm provider thật.</td></tr>
+      <tr><td>LinKit.Sagas</td><td><div class="covcell"><div class="bar warn"><i style="width:63%"></i></div><b>63.3%</b></div></td><td>63%</td><td>Đã thêm test aliasing.</td></tr>
+      <tr><td>LinKit.Data</td><td><div class="covcell"><div class="bar warn"><i style="width:46%"></i></div><b>46.3%</b></div></td><td>46%</td><td>Dialect/SQL surface rộng; cần thêm test provider thật.</td></tr>
+      <tr><td>LinKit.Core</td><td><div class="covcell"><div class="bar warn"><i style="width:44%"></i></div><b>43.7%</b></div></td><td>43%</td><td>Background job + Result + messaging; generated code ảnh hưởng mẫu số.</td></tr>
+      <tr><td>LinKit.Messaging.Kafka</td><td><div class="covcell"><div class="bar bad"><i style="width:38%"></i></div><b>37.5%</b></div></td><td>37%</td><td>Record processor có test; connection loop chưa.</td></tr>
+      <tr><td>LinKit.Grpc</td><td><div class="covcell"><div class="bar bad"><i style="width:25%"></i></div><b>25.4%</b></div></td><td>25%</td><td>Options/factory/result mapper; channel runtime chưa.</td></tr>
+      <tr><td>LinKit.Messaging.RabbitMQ</td><td><div class="covcell"><div class="bar bad"><i style="width:9%"></i></div><b>9.3%</b></div></td><td>9%</td><td>Chỉ unit test options/retry policy; cần test với container.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="test-results">
+  <h2>9. Kết quả test <span>Latest run</span></h2>
+  <p class="lead">
+    Chạy bằng <code>dotnet test LinKit/LinKit.sln -c Release --no-build</code> trên Windows, SDK 10.0.4xx.
+    Tổng: <b>381 test case</b> (371 passed, 10 skipped, 0 failed). Không có test nào flaky trong lần chạy này.
+  </p>
+
+  <div class="grid g3" style="margin-bottom:16px">
+    <div class="card"><div class="lbl">Passed</div><div class="num" style="color:var(--ok)">371</div><div class="sub">0 failed trên mọi project/TFM.</div></div>
+    <div class="card"><div class="lbl">Skipped</div><div class="num" style="color:var(--warn)">10</div><div class="sub">DB integration cần <code>LINKIT_TEST_*</code>; chạy ở job <code>database-integration</code>.</div></div>
+    <div class="card"><div class="lbl">Thời gian</div><div class="num">≈6 s</div><div class="sub">Tổng thời gian test (không tính build/restore).</div></div>
+  </div>
+
+  <h3>Ma trận project × TFM</h3>
+  <table>
+    <thead><tr><th>Project</th><th>TFM</th><th>Passed</th><th>Skipped</th><th>Failed</th><th>Duration</th></tr></thead>
+    <tbody>
+      <tr><td>LinKit.Messaging.Tests</td><td>net8.0</td><td>291</td><td>10</td><td>0</td><td>≈1.0 s</td></tr>
+      <tr><td>LinKit.Messaging.Tests</td><td>net9.0</td><td>291</td><td>10</td><td>0</td><td>≈1.0 s</td></tr>
+      <tr><td>LinKit.Messaging.Tests</td><td>net10.0</td><td>291</td><td>10</td><td>0</td><td>≈1.0 s</td></tr>
+      <tr><td>LinKit.Json.Tests</td><td>net8.0</td><td>72</td><td>0</td><td>0</td><td>≈0.36 s</td></tr>
+      <tr><td>LinKit.Json.Tests</td><td>net9.0</td><td>72</td><td>0</td><td>0</td><td>≈0.31 s</td></tr>
+      <tr><td>LinKit.Json.Tests</td><td>net10.0</td><td>72</td><td>0</td><td>0</td><td>≈0.42 s</td></tr>
+      <tr><td>LinKit.Generator.Tests</td><td>net8.0</td><td>8</td><td>0</td><td>0</td><td>≈2 s</td></tr>
+    </tbody>
+  </table>
+
+  <h3>10 test bị skip (có chủ đích)</h3>
+  <p class="sub" style="margin-top:0">
+    Các test này tự skip khi biến môi trường tương ứng chưa được đặt. Job <code>database-integration</code> trong CI
+    cung cấp PostgreSQL/MySQL/SQL Server thật và chạy lại toàn bộ suite; Oracle là opt-in vì image lớn và licence.
+  </p>
+  <table>
+    <thead><tr><th>Nhóm test</th><th style="width:80px">Số test</th><th>Điều kiện chạy</th></tr></thead>
+    <tbody>
+      <tr><td><code>DatabaseProviderIntegrationTests</code></td><td>4</td><td>Outbox + Inbox trên PostgreSQL, MySQL, SQL Server, Oracle.</td></tr>
+      <tr><td><code>DataKeyTypeIntegrationTests</code></td><td>4</td><td>Kiểu khoá (int/long/guid/string) trên PostgreSQL, MySQL, SQL Server, Oracle.</td></tr>
+      <tr><td><code>TypedDataQueryTests</code> (provider variants)</td><td>2</td><td>Generated query/DML trên SQL Server và PostgreSQL.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Test mới trong đợt hardening (49 case / 9 lớp)</h3>
+  <table>
+    <thead><tr><th>Lớp</th><th style="width:80px">Số test</th><th>Phạm vi</th></tr></thead>
+    <tbody>
+      <tr><td><code>CoreHardeningTests</code></td><td>17</td><td>Scheduler invariant/interval/NaN, cache default-value hit, eviction bound, breaker stale failure, retry-after, tenant scope, header removal.</td></tr>
+      <tr><td><code>DataHardeningTests</code></td><td>8</td><td>Parameter-limit chunking 1 200 key, delete dedupe, identity assignment, <code>MaxInItems</code> theo provider.</td></tr>
+      <tr><td><code>OutboxHardeningTests</code></td><td>5</td><td>Lease fencing (in-memory + SQLite), purge, jitter bounds, DI resolve với <code>ValidateOnBuild</code>.</td></tr>
+      <tr><td><code>MessagingHardeningTests</code></td><td>4</td><td>Kafka commit failure sau handler thành công, DLQ commit failure, validate options Kafka/RabbitMQ.</td></tr>
+      <tr><td><code>SagaRepositoryHardeningTests</code></td><td>2</td><td>Hai worker không cùng save; compensation ledger không chia sẻ.</td></tr>
+      <tr><td><code>GrpcOptionsTests</code></td><td>2</td><td>Validate <code>MaxChannels</code>, DI provider/factory.</td></tr>
+      <tr><td><code>JsonPathCacheTests</code></td><td>3</td><td>Cache theo path, path khác nhau, path dài không cache.</td></tr>
+      <tr><td><code>RootGeneratorTests</code></td><td>4</td><td>Mediator compile được, mediator không handler, incremental cache hit, malformed <code>ConvertWith</code> không crash.</td></tr>
+      <tr><td><code>DataGeneratorTests</code></td><td>4</td><td>SQL schema-qualified, DataAnnotations không bị nhận nhầm, output biên dịch được.</td></tr>
+    </tbody>
+  </table>
+
+  <p class="sub" style="margin:10px 0 0">
+    Thêm 2 test hồi quy allocation chạy trong suite thường: <code>DataSurfaceTests.BuildingAQueryDoesNotRebuildTheColumnPlan</code>
+    (&lt; 500 B/query) và <code>OutboxHardeningTests.OutboxPayloadHandoffAllocatesLessThanParsingAndReserializing</code>
+    (byte handoff phải rẻ hơn một nửa so với parse + serialize).
+  </p>
+
+  <h3>Các suite lớn nhất</h3>
+  <table>
+    <thead><tr><th>Suite</th><th style="width:80px">Số test</th><th>Ghi chú</th></tr></thead>
+    <tbody>
+      <tr><td><code>QueryOptimizationTests</code></td><td>25</td><td>SQL shape cho 5 dialect: probe, count, policy filter.</td></tr>
+      <tr><td><code>CachingRedisTests</code></td><td>24</td><td>RESP2 fake server, single-flight, cluster redirect, idle PING.</td></tr>
+      <tr><td><code>ReliabilityTests</code></td><td>23</td><td>Breaker/retry/timeout, outbox backoff, Kafka DLQ.</td></tr>
+      <tr><td><code>DataGeneratorPartialTests</code></td><td>21</td><td>Generated repository/typed ORM end-to-end trên SQLite.</td></tr>
+      <tr><td><code>TypedDataQueryTests</code></td><td>21</td><td>LINQ → SQL cho 5 dialect + SQLite execution.</td></tr>
+      <tr><td><code>DataSurfaceTests</code></td><td>18</td><td>Expression surface, repository convenience và allocation floor của <code>Query()</code>.</td></tr>
+      <tr><td><code>RabbitMqReliabilityTests</code></td><td>16</td><td>Options/retry policy/header parsing.</td></tr>
+      <tr><td><code>GrpcResultMapperTests</code></td><td>15</td><td>Status mapping, trailer error code, failed result.</td></tr>
+      <tr><td><code>ServiceRegistrationTests</code></td><td>15</td><td>DI generator, keyed services, lifetime.</td></tr>
+      <tr><td><code>JsonPathTests</code></td><td>69</td><td>Escape, Int128/UInt128, wildcard, lifetime sau dispose.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="note" style="margin-top:16px">
+    <b>Giá trị của generator test:</b> harness dùng <code>CSharpGeneratorDriver</code> và <b>biên dịch output</b>, không chỉ
+    so chuỗi. Nhờ đó phát hiện lỗi thật: generated repository dùng <code>List&lt;T&gt;.Select</code> mà thiếu
+    <code>using System.Linq;</code>, tức code sinh ra phụ thuộc <code>ImplicitUsings</code> của consumer. Đã sửa và có test
+    chống tái phát.
+  </div>
+</section>
+
+<section id="packaging">
+  <h2>10. Phát hành &amp; đóng gói <span>Packaging</span></h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Đang làm đúng</h3>
+      <ul class="tight">
+        <li>Central Package Management, deterministic build, SourceLink + snupkg.</li>
+        <li><code>PackageReadmeFile</code> + XML docs được kiểm tra trong CI; generator nằm dưới <code>analyzers/dotnet/cs</code> và có <code>buildTransitive</code> targets.</li>
+        <li>Bundle chỉ chứa dependency, có guard <code>LINKITENGINE001</code>; CI verify dependency profile và tag ↔ version.</li>
+        <li>OIDC trusted publishing, <code>--skip-duplicate</code>, verify version không đi lùi.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Nên bổ sung</h3>
+      <ul class="tight">
+        <li>Gắn <code>PackageValidationBaselineVersion</code> thực tế cho từng package trong release (đã có cơ chế opt-in).</li>
+        <li><code>PublicAPI.Shipped/Unshipped.txt</code> + analyzer để review breaking change ngay trong PR.</li>
+        <li>Package icon và (tuỳ chọn) strong naming.</li>
+        <li>Giảm multi-target nếu không có <code>#if</code>: <code>net8.0;net10.0</code> là đủ cho hầu hết asset.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="backlog">
+  <h2>11. Backlog còn lại <span>Prioritised</span></h2>
+  <table>
+    <thead><tr><th style="width:70px">Ưu tiên</th><th>Hạng mục</th><th style="width:300px">Điều kiện hoàn thành</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge b-fixed">Done</span></td><td>DataGenerator incremental: structural comparer + không mutate model</td><td>Test <code>TrackIncrementalGeneratorSteps</code> chứng minh <code>Cached</code>; đo 593 ms → 39 ms với 40 entity + 40 repository.</td></tr>
+      <tr><td><span class="badge b-high">P1</span></td><td>DataGenerator per-type <code>RegisterSourceOutput</code></td><td>Khi một entity đổi, chỉ emit lại source của entity đó thay vì toàn bộ 9 file; cần chia output theo entity và test snapshot.</td></tr>
+      <tr><td><span class="badge b-med">P2</span></td><td><code>SqlArgument</code> allocation + Redis L2 byte[]</td><td>Đổi <code>SqlArgument</code> sang <code>readonly record struct</code> (breaking nhẹ) và pool buffer cho GET L2.</td></tr>
+      <tr><td><span class="badge b-med">P2</span></td><td>Redis Cluster đầy đủ (slot map, multi-key)</td><td>Hỗ trợ <code>CLUSTER SLOTS</code>, hash tag, hoặc chính thức hoá “single-key only” trong docs + startup check.</td></tr>
+      <tr><td><span class="badge b-med">P2</span></td><td>Integration test với broker/Redis thật</td><td>Testcontainers cho RabbitMQ/Kafka/Redis trong CI job riêng.</td></tr>
+      <tr><td><span class="badge b-low">P3</span></td><td>MySQL composite index idempotent</td><td>Probe <code>information_schema.statistics</code> trước khi <code>CREATE INDEX</code>; test trên MySQL container.</td></tr>
+      <tr><td><span class="badge b-low">P3</span></td><td>API compatibility automation</td><td>Truyền baseline version trong publish workflow; fail khi binary break ngoài SemVer.</td></tr>
+      <tr><td><span class="badge b-low">P3</span></td><td>Raw SQL analyzer</td><td>Cảnh báo khi <code>WhereSql/ExecuteSqlAsync</code> nhận input không phải hằng số.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="repro">
+  <h2>12. Tái lập đánh giá <span>Reproduce</span></h2>
+  <pre style="background:#11151b;border:1px solid var(--line);border-radius:12px;padding:16px;overflow:auto"><code>dotnet build LinKit/LinKit.sln -c Release
+dotnet test  LinKit/LinKit.sln -c Release
+
+# coverage (một TFM để không đếm trùng source)
+dotnet test LinKit/Test/LinKit.Messaging.Tests -c Release -f net10.0 \
+  --collect:"XPlat Code Coverage" --results-directory artifacts/test-results
+dotnet test LinKit/LinKit.Json/tests/LinKit.Json.Tests -c Release -f net10.0 \
+  --collect:"XPlat Code Coverage" --results-directory artifacts/test-results
+
+# generator behaviour + incremental cache
+dotnet test LinKit/Test/LinKit.Generator.Tests -c Release
+
+# Native AOT (cần clang/zlib trên Linux; MSVC trên Windows)
+dotnet publish LinKit/Test/LinKit.AotSmoke -c Release -r linux-x64 -o aot-out</code></pre>
+  <p class="sub">Report này được tạo từ đợt rà soát ngày 2026-12-02. Số liệu coverage có thể thay đổi khi thêm test; ngưỡng trong CI là ratchet và chỉ được nâng, không hạ.</p>
+</section>
+
+<footer>
+  <div>LinKit Best Practices Review · 2026-12-02 · Nguồn: đọc mã nguồn, build multi-TFM, test và đo coverage thực tế.</div>
+</footer>
+
+</main>
+
+<script>
+(function(){
+  const rows = Array.from(document.querySelectorAll('#findings-table tbody tr'));
+  const search = document.getElementById('search');
+  const buttons = Array.from(document.querySelectorAll('button.filter'));
+  let status = 'all';
+
+  function apply(){
+    const q = (search.value || '').toLowerCase().trim();
+    rows.forEach(row => {
+      const matchesStatus = status === 'all' || row.dataset.status === status;
+      const matchesText = !q || row.innerText.toLowerCase().includes(q);
+      row.style.display = matchesStatus && matchesText ? '' : 'none';
+    });
+  }
+
+  buttons.forEach(btn => btn.addEventListener('click', () => {
+    status = btn.dataset.filter;
+    buttons.forEach(b => b.classList.toggle('active', b === btn));
+    apply();
+  }));
+  search.addEventListener('input', apply);
+
+  document.querySelectorAll('a[href^="#"]').forEach(link => {
+    link.addEventListener('click', event => {
+      const target = document.querySelector(link.getAttribute('href'));
+      if (!target) return;
+      event.preventDefault();
+      target.scrollIntoView({behavior:'smooth', block:'start'});
+      history.replaceState(null, '', link.getAttribute('href'));
+    });
+  });
+})();
+</script>
+</body>
+</html>

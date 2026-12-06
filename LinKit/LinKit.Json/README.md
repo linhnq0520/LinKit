@@ -249,3 +249,8 @@ The library has no third-party package dependencies.
 ## License
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
+
+## Reliability hardening
+
+- `JsonPath.Parse` caches parsed paths (at most 1024 entries, expressions up to 128 characters), so the string overloads no longer re-parse the path on every call.
+- `JsonNode` conversion writes through `Utf8JsonWriter` into a pooled buffer instead of serializing to a string and parsing it again.

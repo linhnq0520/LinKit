@@ -61,8 +61,21 @@ public sealed class SqlDialect
             _ => 32000,
         };
 
-    /// <summary>Maximum number of values an <c>IN (...)</c> list may carry; unlimited except on Oracle.</summary>
-    public int MaxInItems => Kind == DatabaseKind.Oracle ? 1000 : int.MaxValue;
+    /// <summary>
+    /// Maximum number of values one <c>IN (...)</c> group may carry. Bounded by the provider parameter limit (with a
+    /// safety margin), because every value becomes a parameter: an unbounded list fails at
+    /// <see cref="MaxParameters"/> instead of being split into groups.
+    /// </summary>
+    public int MaxInItems =>
+        Kind switch
+        {
+            DatabaseKind.Oracle => 1000,
+            DatabaseKind.SqlServer => 2000,
+            DatabaseKind.Sqlite => 900,
+            DatabaseKind.PostgreSql => 30000,
+            DatabaseKind.MySql => 30000,
+            _ => 1000,
+        };
 
     /// <summary>Hard ceiling on the number of <c>VALUES</c> rows a provider accepts in one statement.</summary>
     public const int MaxRowsPerInsertStatement = 1000;
@@ -368,6 +381,13 @@ public sealed class SqlDialect
         if (value is DateTimeOffset postgresOffset && Kind == DatabaseKind.PostgreSql)
         {
             value = postgresOffset.ToUniversalTime();
+        }
+        if (value is DateTime postgresTimestamp && Kind == DatabaseKind.PostgreSql)
+        {
+            // PostgreSQL columns are created as `timestamp without time zone`, which Npgsql refuses to receive with a
+            // Kind other than Unspecified. The clock reading is the value the schema stores, so normalise the Kind
+            // instead of shifting the timestamp.
+            value = DateTime.SpecifyKind(postgresTimestamp, DateTimeKind.Unspecified);
         }
         parameter.Value = value ?? DBNull.Value;
         command.Parameters.Add(parameter);

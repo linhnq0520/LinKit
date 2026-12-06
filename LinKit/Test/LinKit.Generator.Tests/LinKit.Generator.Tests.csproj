@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Generated endpoints reference Microsoft.AspNetCore.Builder/Http; the sample compilations need the shared
+         framework so the generator output can be compiled in tests. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The generators are referenced as ordinary assemblies so the tests can instantiate and drive them. They link the
+      attribute sources into themselves, so they are aliased: without an alias the attributes would be defined in both
+      LinKit.Core and the generator assembly and the sample compilation would fail with CS0433.
+    -->
+    <ProjectReference Include="..\..\LinKit.Generator\LinKit.Generator.csproj" Aliases="linkitgen" />
+    <ProjectReference
+      Include="..\..\LinKit.Data.Generator\LinKit.Data.Generator.csproj"
+      Aliases="linkitdatagen"
+    />
+    <!-- Attribute and contract assemblies used by the sample compilations. -->
+    <ProjectReference Include="..\..\LinKit.Core\LinKit.Core.csproj" />
+    <ProjectReference Include="..\..\LinKit.Data\LinKit.Data.csproj" />
+  </ItemGroup>
+</Project>

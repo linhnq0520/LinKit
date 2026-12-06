@@ -69,7 +69,7 @@ public class DataGenerator : IIncrementalGenerator
     );
 
     private static readonly DiagnosticDescriptor DataRecordBaseTypeNotInCompilation = new(
-        id: "LNKDT006",
+        id: "LNKDATA006",
         title: "[DataRecord] inherits mapped members from a referenced assembly",
         messageFormat: "'{0}' projects members inherited from base type '{1}', which is declared outside this compilation. Those members are read from metadata only, so a change to the referenced assembly silently changes the generated projection.",
         category: "LinKit.Data",
@@ -85,14 +85,18 @@ public class DataGenerator : IIncrementalGenerator
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        // 1. Discover [Table] classes
+        // 1. Discover [Table] classes. ForAttributeWithMetadataName is name+namespace exact: Roslyn filters to real
+        // matches, so an unrelated attributed class never pays for a semantic model lookup.
         var entityDeclarations = context
-            .SyntaxProvider.CreateSyntaxProvider(
-                predicate: static (s, _) =>
-                    s is ClassDeclarationSyntax c && c.AttributeLists.Count > 0,
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                "LinKit.Data.TableAttribute",
+                predicate: static (node, _) => node is ClassDeclarationSyntax,
                 transform: static (ctx, _) => GetEntitySemanticModel(ctx)
             )
-            .Where(static m => m is not null);
+            .Where(static m => m is not null)
+            .Select(static (m, _) => m!)
+            .WithComparer(ModelComparer<EntityModel>.Instance)
+            .WithTrackingName("LinKit.Data.Entities");
 
         // 2. Discover [DataRepository] interfaces
         var repoDeclarations = context
@@ -105,7 +109,9 @@ public class DataGenerator : IIncrementalGenerator
                     ),
                 transform: static (ctx, _) => GetRepositorySemanticModel(ctx)
             )
-            .Where(static m => m is not null);
+            .Where(static m => m is not null)
+            .Select(static (m, _) => m!)
+            .WithComparer(ModelComparer<RepositoryInterfaceModel>.Instance);
 
         // 3. Discover [DataMigration] classes
         var migrationDeclarations = context
@@ -114,25 +120,31 @@ public class DataGenerator : IIncrementalGenerator
                     s is ClassDeclarationSyntax c && c.AttributeLists.Count > 0,
                 transform: static (ctx, _) => GetMigrationSemanticModel(ctx)
             )
-            .Where(static m => m is not null);
+            .Where(static m => m is not null)
+            .Select(static (m, _) => m!)
+            .WithComparer(ModelComparer<MigrationModel>.Instance);
 
         // 4. Discover [DataRecord] classes
         var recordDeclarations = context
-            .SyntaxProvider.CreateSyntaxProvider(
-                predicate: static (s, _) =>
-                    s is TypeDeclarationSyntax t && t.AttributeLists.Count > 0,
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                "LinKit.Data.DataRecordAttribute",
+                predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
                 transform: static (ctx, _) => GetDataRecordSemanticModel(ctx)
             )
-            .Where(static m => m is not null);
+            .Where(static m => m is not null)
+            .Select(static (m, _) => m!)
+            .WithComparer(ModelComparer<DataRecordModel>.Instance);
 
         // 5. Discover [DataContext] classes
         var contextDeclarations = context
-            .SyntaxProvider.CreateSyntaxProvider(
-                predicate: static (s, _) =>
-                    s is ClassDeclarationSyntax c && c.AttributeLists.Count > 0,
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                "LinKit.Data.DataContextAttribute",
+                predicate: static (node, _) => node is ClassDeclarationSyntax,
                 transform: static (ctx, _) => GetDataContextSemanticModel(ctx)
             )
-            .Where(static m => m is not null);
+            .Where(static m => m is not null)
+            .Select(static (m, _) => m!)
+            .WithComparer(ModelComparer<DataContextModel>.Instance);
 
         var rootNamespace = context.AnalyzerConfigOptionsProvider.Select(
             static (provider, _) =>
@@ -150,9 +162,11 @@ public class DataGenerator : IIncrementalGenerator
             .Combine(rootNamespace);
 
         context.RegisterSourceOutput(
-            combined,
+            combined.WithTrackingName("LinKit.Data.Combined"),
             static (spc, source) =>
             {
+                spc.CancellationToken.ThrowIfCancellationRequested();
+
                 var entities = source
                     .Left.Left.Left.Left.Left.Where(e => e != null)
                     .Select(e => e!)
@@ -176,14 +190,16 @@ public class DataGenerator : IIncrementalGenerator
                     ? "Generated"
                     : $"{rootNamespaceValue}.Generated";
 
-                foreach (var entity in entities)
-                {
-                    if (
+                // Never mutate a pipeline model: the cached instance is compared on the next run and a mutation makes
+                // it look changed (and bakes the current root namespace into the cache). Work on a shallow copy instead.
+                entities = entities
+                    .Select(entity =>
                         entity.RepositoryInterfaceName is not null
                         && string.IsNullOrWhiteSpace(entity.RepositoryInterfaceNamespace)
+                            ? entity.WithRepositoryNamespace(rootNamespaceValue)
+                            : entity
                     )
-                        entity.RepositoryInterfaceNamespace = rootNamespaceValue;
-                }
+                    .ToList();
 
                 foreach (var dataContext in contexts)
                 {
@@ -416,14 +432,10 @@ public class DataGenerator : IIncrementalGenerator
         var migrationAttr = symbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name
-                    is "MigrationAttribute"
-                        or "Migration"
-                        or "DataMigrationAttribute"
-                        or "DataMigration"
-                || a.AttributeClass?.ToDisplayString()
-                    is "LinKit.Data.MigrationAttribute"
-                        or "LinKit.Data.DataMigrationAttribute"
+                IsLinKitAttribute(a, "MigrationAttribute")
+                || IsLinKitAttribute(a, "Migration")
+                || IsLinKitAttribute(a, "DataMigrationAttribute")
+                || IsLinKitAttribute(a, "DataMigration")
             );
 
         if (migrationAttr == null)
@@ -461,17 +473,15 @@ public class DataGenerator : IIncrementalGenerator
         };
     }
 
-    private static EntityModel? GetEntitySemanticModel(GeneratorSyntaxContext ctx)
+    private static EntityModel? GetEntitySemanticModel(GeneratorAttributeSyntaxContext ctx)
     {
-        var classDecl = (ClassDeclarationSyntax)ctx.Node;
-        var symbol = ctx.SemanticModel.GetDeclaredSymbol(classDecl);
-        if (symbol is not INamedTypeSymbol classSymbol)
+        if (ctx.TargetSymbol is not INamedTypeSymbol classSymbol)
             return null;
 
         var tableAttr = classSymbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name == "TableAttribute"
+                IsLinKitAttribute(a, "TableAttribute")
                 || a.AttributeClass?.ToDisplayString() == "LinKit.Data.TableAttribute"
             );
 
@@ -506,7 +516,7 @@ public class DataGenerator : IIncrementalGenerator
             var commentAttr = classSymbol
                 .GetAttributes()
                 .FirstOrDefault(a =>
-                    a.AttributeClass?.Name == "CommentAttribute"
+                    IsLinKitAttribute(a, "CommentAttribute")
                     || a.AttributeClass?.ToDisplayString() == "LinKit.Data.CommentAttribute"
                 );
             if (
@@ -524,7 +534,7 @@ public class DataGenerator : IIncrementalGenerator
             var chkAttr in classSymbol
                 .GetAttributes()
                 .Where(a =>
-                    a.AttributeClass?.Name == "CheckConstraintAttribute"
+                    IsLinKitAttribute(a, "CheckConstraintAttribute")
                     || a.AttributeClass?.ToDisplayString() == "LinKit.Data.CheckConstraintAttribute"
                 )
         )
@@ -549,7 +559,7 @@ public class DataGenerator : IIncrementalGenerator
             var cIdxAttr in classSymbol
                 .GetAttributes()
                 .Where(a =>
-                    a.AttributeClass?.Name == "CompositeIndexAttribute"
+                    IsLinKitAttribute(a, "CompositeIndexAttribute")
                     || a.AttributeClass?.ToDisplayString() == "LinKit.Data.CompositeIndexAttribute"
                 )
         )
@@ -583,7 +593,7 @@ public class DataGenerator : IIncrementalGenerator
         var repositoryAttribute = classSymbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name == "DataRepositoryAttribute"
+                IsLinKitAttribute(a, "DataRepositoryAttribute")
                 || a.AttributeClass?.ToDisplayString() == "LinKit.Data.DataRepositoryAttribute"
             );
         string? repositoryInterfaceName = $"I{classSymbol.Name}Repository";
@@ -605,7 +615,7 @@ public class DataGenerator : IIncrementalGenerator
         var softDeleteAttr = classSymbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name == "SoftDeleteAttribute"
+                IsLinKitAttribute(a, "SoftDeleteAttribute")
                 || a.AttributeClass?.ToDisplayString() == "LinKit.Data.SoftDeleteAttribute"
             );
         if (softDeleteAttr != null)
@@ -621,7 +631,7 @@ public class DataGenerator : IIncrementalGenerator
         var tenantAttr = classSymbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name == "MultiTenantAttribute"
+                IsLinKitAttribute(a, "MultiTenantAttribute")
                 || a.AttributeClass?.ToDisplayString() == "LinKit.Data.MultiTenantAttribute"
             );
         if (tenantAttr != null)
@@ -659,7 +669,7 @@ public class DataGenerator : IIncrementalGenerator
                     member
                         .GetAttributes()
                         .Any(a =>
-                            a.AttributeClass?.Name == "IgnoreColumnAttribute"
+                            IsLinKitAttribute(a, "IgnoreColumnAttribute")
                             || a.AttributeClass?.ToDisplayString()
                                 == "LinKit.Data.IgnoreColumnAttribute"
                         )
@@ -685,7 +695,7 @@ public class DataGenerator : IIncrementalGenerator
                 var colAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "ColumnAttribute"
+                        IsLinKitAttribute(a, "ColumnAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.ColumnAttribute"
                     );
                 if (colAttr != null)
@@ -737,7 +747,7 @@ public class DataGenerator : IIncrementalGenerator
                 var maxLenAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "MaxLengthAttribute"
+                        IsLinKitAttribute(a, "MaxLengthAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.MaxLengthAttribute"
                     );
                 if (
@@ -753,7 +763,7 @@ public class DataGenerator : IIncrementalGenerator
                 var fixedLenAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "FixedLengthAttribute"
+                        IsLinKitAttribute(a, "FixedLengthAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.FixedLengthAttribute"
                     );
                 if (
@@ -770,7 +780,7 @@ public class DataGenerator : IIncrementalGenerator
                 var decPrecAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "DecimalPrecisionAttribute"
+                        IsLinKitAttribute(a, "DecimalPrecisionAttribute")
                         || a.AttributeClass?.ToDisplayString()
                             == "LinKit.Data.DecimalPrecisionAttribute"
                     );
@@ -789,7 +799,7 @@ public class DataGenerator : IIncrementalGenerator
                 var defValAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "DefaultValueSqlAttribute"
+                        IsLinKitAttribute(a, "DefaultValueSqlAttribute")
                         || a.AttributeClass?.ToDisplayString()
                             == "LinKit.Data.DefaultValueSqlAttribute"
                     );
@@ -806,7 +816,7 @@ public class DataGenerator : IIncrementalGenerator
                 var uniAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "UnicodeAttribute"
+                        IsLinKitAttribute(a, "UnicodeAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.UnicodeAttribute"
                     );
                 if (
@@ -823,7 +833,7 @@ public class DataGenerator : IIncrementalGenerator
                 var jsonAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "JsonColumnAttribute"
+                        IsLinKitAttribute(a, "JsonColumnAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.JsonColumnAttribute"
                     );
                 if (jsonAttr != null)
@@ -857,10 +867,10 @@ public class DataGenerator : IIncrementalGenerator
                     member
                         .GetAttributes()
                         .Any(a =>
-                            a.AttributeClass?.Name == "ConcurrencyCheckAttribute"
+                            IsLinKitAttribute(a, "ConcurrencyCheckAttribute")
                             || a.AttributeClass?.ToDisplayString()
                                 == "LinKit.Data.ConcurrencyCheckAttribute"
-                            || a.AttributeClass?.Name == "ConcurrencyTokenAttribute"
+                            || IsLinKitAttribute(a, "ConcurrencyTokenAttribute")
                             || a.AttributeClass?.ToDisplayString()
                                 == "LinKit.Data.ConcurrencyTokenAttribute"
                         )
@@ -875,7 +885,7 @@ public class DataGenerator : IIncrementalGenerator
                     && member
                         .GetAttributes()
                         .Any(a =>
-                            a.AttributeClass?.Name == "TenantKeyAttribute"
+                            IsLinKitAttribute(a, "TenantKeyAttribute")
                             || a.AttributeClass?.ToDisplayString()
                                 == "LinKit.Data.TenantKeyAttribute"
                         )
@@ -888,7 +898,7 @@ public class DataGenerator : IIncrementalGenerator
                 var commAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "CommentAttribute"
+                        IsLinKitAttribute(a, "CommentAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.CommentAttribute"
                     );
                 if (
@@ -904,7 +914,7 @@ public class DataGenerator : IIncrementalGenerator
                 var fkAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "ForeignKeyAttribute"
+                        IsLinKitAttribute(a, "ForeignKeyAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.ForeignKeyAttribute"
                     );
                 if (
@@ -941,7 +951,7 @@ public class DataGenerator : IIncrementalGenerator
                 var pkAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "PrimaryKeyAttribute"
+                        IsLinKitAttribute(a, "PrimaryKeyAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.PrimaryKeyAttribute"
                     );
                 if (pkAttr != null)
@@ -993,7 +1003,7 @@ public class DataGenerator : IIncrementalGenerator
                 var idxAttr = member
                     .GetAttributes()
                     .FirstOrDefault(a =>
-                        a.AttributeClass?.Name == "IndexedAttribute"
+                        IsLinKitAttribute(a, "IndexedAttribute")
                         || a.AttributeClass?.ToDisplayString() == "LinKit.Data.IndexedAttribute"
                     );
                 if (idxAttr != null)
@@ -1139,7 +1149,7 @@ public class DataGenerator : IIncrementalGenerator
         var repoAttr = interfaceSymbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name == "DataRepositoryAttribute"
+                IsLinKitAttribute(a, "DataRepositoryAttribute")
                 || a.AttributeClass?.ToDisplayString() == "LinKit.Data.DataRepositoryAttribute"
             );
 
@@ -1173,7 +1183,7 @@ public class DataGenerator : IIncrementalGenerator
             var sqlAttr = member
                 .GetAttributes()
                 .FirstOrDefault(a =>
-                    a.AttributeClass?.Name == "SqlQueryAttribute"
+                    IsLinKitAttribute(a, "SqlQueryAttribute")
                     || a.AttributeClass?.ToDisplayString() == "LinKit.Data.SqlQueryAttribute"
                 );
 
@@ -1508,6 +1518,8 @@ public class DataGenerator : IIncrementalGenerator
         sb.AppendLine("using System.Collections.Generic;");
         sb.AppendLine("using System.Data;");
         sb.AppendLine("using System.Data.Common;");
+        // Generated code must not depend on the consumer's ImplicitUsings setting.
+        sb.AppendLine("using System.Linq;");
         sb.AppendLine("using System.Linq.Expressions;");
         sb.AppendLine("using System.Reflection;");
         sb.AppendLine("using System.Threading;");
@@ -1601,6 +1613,19 @@ public class DataGenerator : IIncrementalGenerator
                 updateCols.Select(p => $"\\\"{p.ColumnName}\\\" = :{p.ColumnName}")
             );
 
+            // Qualify the table with its schema. A schema-qualified table must be rendered as two quoted identifiers
+            // ([sales].[Orders], `sales`.`Orders`, "sales"."Orders"); [sales.Orders] would be a single identifier in the
+            // default schema.
+            string tableSqlServer = string.IsNullOrWhiteSpace(entity.Schema)
+                ? "[" + entity.TableName + "]"
+                : "[" + entity.Schema + "].[" + entity.TableName + "]";
+            string tableMySql = string.IsNullOrWhiteSpace(entity.Schema)
+                ? "`" + entity.TableName + "`"
+                : "`" + entity.Schema + "`.`" + entity.TableName + "`";
+            string tableAnsi = string.IsNullOrWhiteSpace(entity.Schema)
+                ? "\\\"" + entity.TableName + "\\\""
+                : "\\\"" + entity.Schema + "\\\".\\\"" + entity.TableName + "\\\"";
+
             sb.AppendLine($"public partial class {entity.Name}Repository {interfaceInheritance}");
             sb.AppendLine("{");
             sb.AppendLine("    private readonly IDbConnectionFactory _factory;");
@@ -1642,224 +1667,224 @@ public class DataGenerator : IIncrementalGenerator
             if (hasSoftDelete)
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT TOP 1 {allColsSql} FROM [{entity.TableName}] WHERE [{pkColName}] = @id AND [{softCol}] IS NULL;\";"
+                    $"                _selectByIdSql = \"SELECT TOP 1 {allColsSql} FROM {tableSqlServer} WHERE [{pkColName}] = @id AND [{softCol}] IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsSql} FROM [{entity.TableName}] WHERE [{softCol}] IS NULL ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
+                    $"                _selectListSql = \"SELECT {allColsSql} FROM {tableSqlServer} WHERE [{softCol}] IS NULL ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM [{entity.TableName}] WHERE [{softCol}] IS NULL;\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableSqlServer} WHERE [{softCol}] IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsSql} FROM [{entity.TableName}] WHERE [{softCol}] IS NULL ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsSql} FROM {tableSqlServer} WHERE [{softCol}] IS NULL ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"UPDATE [{entity.TableName}] SET [{softCol}] = SYSUTCDATETIME() WHERE [{pkColName}] = @id;\";"
+                    $"                _deleteSql = \"UPDATE {tableSqlServer} SET [{softCol}] = SYSUTCDATETIME() WHERE [{pkColName}] = @id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM [{entity.TableName}] WHERE [{softCol}] IS NULL;\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableSqlServer} WHERE [{softCol}] IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT TOP 1 1 FROM [{entity.TableName}] WHERE [{pkColName}] = @id AND [{softCol}] IS NULL;\";"
+                    $"                _existsSql = \"SELECT TOP 1 1 FROM {tableSqlServer} WHERE [{pkColName}] = @id AND [{softCol}] IS NULL;\";"
                 );
             }
             else
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT TOP 1 {allColsSql} FROM [{entity.TableName}] WHERE [{pkColName}] = @id;\";"
+                    $"                _selectByIdSql = \"SELECT TOP 1 {allColsSql} FROM {tableSqlServer} WHERE [{pkColName}] = @id;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsSql} FROM [{entity.TableName}] ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
+                    $"                _selectListSql = \"SELECT {allColsSql} FROM {tableSqlServer} ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM [{entity.TableName}];\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableSqlServer};\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsSql} FROM [{entity.TableName}] ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsSql} FROM {tableSqlServer} ORDER BY [{pkColName}] ASC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"DELETE FROM [{entity.TableName}] WHERE [{pkColName}] = @id;\";"
+                    $"                _deleteSql = \"DELETE FROM {tableSqlServer} WHERE [{pkColName}] = @id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM [{entity.TableName}];\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableSqlServer};\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT TOP 1 1 FROM [{entity.TableName}] WHERE [{pkColName}] = @id;\";"
+                    $"                _existsSql = \"SELECT TOP 1 1 FROM {tableSqlServer} WHERE [{pkColName}] = @id;\";"
                 );
             }
             sb.AppendLine(
-                $"                _insertSql = \"INSERT INTO [{entity.TableName}] ({insertColNamesSql}){(autoPk ? " OUTPUT INSERTED.[" + pkColName + "]" : "")} VALUES ({insertParamNames});\";"
+                $"                _insertSql = \"INSERT INTO {tableSqlServer} ({insertColNamesSql}){(autoPk ? " OUTPUT INSERTED.[" + pkColName + "]" : "")} VALUES ({insertParamNames});\";"
             );
             sb.AppendLine(
-                $"                _updateSql = \"UPDATE [{entity.TableName}] SET {updateSetsSql} WHERE [{pkColName}] = @id;\";"
+                $"                _updateSql = \"UPDATE {tableSqlServer} SET {updateSetsSql} WHERE [{pkColName}] = @id;\";"
             );
             sb.AppendLine("                break;");
             sb.AppendLine("            case DatabaseDialect.MySql:");
             if (hasSoftDelete)
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT {allColsMySql} FROM `{entity.TableName}` WHERE `{pkColName}` = @id AND `{softCol}` IS NULL LIMIT 1;\";"
+                    $"                _selectByIdSql = \"SELECT {allColsMySql} FROM {tableMySql} WHERE `{pkColName}` = @id AND `{softCol}` IS NULL LIMIT 1;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsMySql} FROM `{entity.TableName}` WHERE `{softCol}` IS NULL ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _selectListSql = \"SELECT {allColsMySql} FROM {tableMySql} WHERE `{softCol}` IS NULL ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM `{entity.TableName}` WHERE `{softCol}` IS NULL;\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableMySql} WHERE `{softCol}` IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsMySql} FROM `{entity.TableName}` WHERE `{softCol}` IS NULL ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsMySql} FROM {tableMySql} WHERE `{softCol}` IS NULL ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"UPDATE `{entity.TableName}` SET `{softCol}` = CURRENT_TIMESTAMP WHERE `{pkColName}` = @id;\";"
+                    $"                _deleteSql = \"UPDATE {tableMySql} SET `{softCol}` = CURRENT_TIMESTAMP WHERE `{pkColName}` = @id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM `{entity.TableName}` WHERE `{softCol}` IS NULL;\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableMySql} WHERE `{softCol}` IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT 1 FROM `{entity.TableName}` WHERE `{pkColName}` = @id AND `{softCol}` IS NULL LIMIT 1;\";"
+                    $"                _existsSql = \"SELECT 1 FROM {tableMySql} WHERE `{pkColName}` = @id AND `{softCol}` IS NULL LIMIT 1;\";"
                 );
             }
             else
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT {allColsMySql} FROM `{entity.TableName}` WHERE `{pkColName}` = @id LIMIT 1;\";"
+                    $"                _selectByIdSql = \"SELECT {allColsMySql} FROM {tableMySql} WHERE `{pkColName}` = @id LIMIT 1;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsMySql} FROM `{entity.TableName}` ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _selectListSql = \"SELECT {allColsMySql} FROM {tableMySql} ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM `{entity.TableName}`;\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableMySql};\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsMySql} FROM `{entity.TableName}` ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsMySql} FROM {tableMySql} ORDER BY `{pkColName}` ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"DELETE FROM `{entity.TableName}` WHERE `{pkColName}` = @id;\";"
+                    $"                _deleteSql = \"DELETE FROM {tableMySql} WHERE `{pkColName}` = @id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM `{entity.TableName}`;\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableMySql};\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT 1 FROM `{entity.TableName}` WHERE `{pkColName}` = @id LIMIT 1;\";"
+                    $"                _existsSql = \"SELECT 1 FROM {tableMySql} WHERE `{pkColName}` = @id LIMIT 1;\";"
                 );
             }
             sb.AppendLine(
-                $"                _insertSql = \"INSERT INTO `{entity.TableName}` ({insertColNamesMySql}) VALUES ({insertParamNames});{(autoPk ? " SELECT LAST_INSERT_ID();" : "")}\";"
+                $"                _insertSql = \"INSERT INTO {tableMySql} ({insertColNamesMySql}) VALUES ({insertParamNames});{(autoPk ? " SELECT LAST_INSERT_ID();" : "")}\";"
             );
             sb.AppendLine(
-                $"                _updateSql = \"UPDATE `{entity.TableName}` SET {updateSetsMySql} WHERE `{pkColName}` = @id;\";"
+                $"                _updateSql = \"UPDATE {tableMySql} SET {updateSetsMySql} WHERE `{pkColName}` = @id;\";"
             );
             sb.AppendLine("                break;");
             sb.AppendLine("            case DatabaseDialect.Oracle:");
             if (hasSoftDelete)
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = :id AND \\\"{softCol}\\\" IS NULL FETCH FIRST 1 ROWS ONLY;\";"
+                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = :id AND \\\"{softCol}\\\" IS NULL FETCH FIRST 1 ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" WHERE \\\"{softCol}\\\" IS NULL ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
+                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\" WHERE \\\"{softCol}\\\" IS NULL;\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" WHERE \\\"{softCol}\\\" IS NULL ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"UPDATE \\\"{entity.TableName}\\\" SET \\\"{softCol}\\\" = CURRENT_TIMESTAMP WHERE \\\"{pkColName}\\\" = :id;\";"
+                    $"                _deleteSql = \"UPDATE {tableAnsi} SET \\\"{softCol}\\\" = CURRENT_TIMESTAMP WHERE \\\"{pkColName}\\\" = :id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\" WHERE \\\"{softCol}\\\" IS NULL;\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT 1 FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = :id AND \\\"{softCol}\\\" IS NULL FETCH FIRST 1 ROWS ONLY;\";"
+                    $"                _existsSql = \"SELECT 1 FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = :id AND \\\"{softCol}\\\" IS NULL FETCH FIRST 1 ROWS ONLY;\";"
                 );
             }
             else
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = :id FETCH FIRST 1 ROWS ONLY;\";"
+                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = :id FETCH FIRST 1 ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
+                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM {tableAnsi} ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\";\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableAnsi};\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM {tableAnsi} ORDER BY \\\"{pkColName}\\\" ASC OFFSET :skip ROWS FETCH NEXT :take ROWS ONLY;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"DELETE FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = :id;\";"
+                    $"                _deleteSql = \"DELETE FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = :id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\";\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableAnsi};\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT 1 FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = :id FETCH FIRST 1 ROWS ONLY;\";"
+                    $"                _existsSql = \"SELECT 1 FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = :id FETCH FIRST 1 ROWS ONLY;\";"
                 );
             }
             sb.AppendLine(
-                $"                _insertSql = \"INSERT INTO \\\"{entity.TableName}\\\" ({insertColNamesAnsi}) VALUES ({insertParamNamesOracle}){(autoPk ? " RETURNING \\\"" + pkColName + "\\\" INTO :lkid" : "")}\";"
+                $"                _insertSql = \"INSERT INTO {tableAnsi} ({insertColNamesAnsi}) VALUES ({insertParamNamesOracle}){(autoPk ? " RETURNING \\\"" + pkColName + "\\\" INTO :lkid" : "")}\";"
             );
             sb.AppendLine(
-                $"                _updateSql = \"UPDATE \\\"{entity.TableName}\\\" SET {updateSetsOracle} WHERE \\\"{pkColName}\\\" = :id;\";"
+                $"                _updateSql = \"UPDATE {tableAnsi} SET {updateSetsOracle} WHERE \\\"{pkColName}\\\" = :id;\";"
             );
             sb.AppendLine("                break;");
             sb.AppendLine("            default: // Sqlite, PostgreSql (ANSI standard)");
             if (hasSoftDelete)
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = @id AND \\\"{softCol}\\\" IS NULL LIMIT 1;\";"
+                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = @id AND \\\"{softCol}\\\" IS NULL LIMIT 1;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" WHERE \\\"{softCol}\\\" IS NULL ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\" WHERE \\\"{softCol}\\\" IS NULL;\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM {tableAnsi} ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"UPDATE \\\"{entity.TableName}\\\" SET \\\"{softCol}\\\" = CURRENT_TIMESTAMP WHERE \\\"{pkColName}\\\" = @id;\";"
+                    $"                _deleteSql = \"UPDATE {tableAnsi} SET \\\"{softCol}\\\" = CURRENT_TIMESTAMP WHERE \\\"{pkColName}\\\" = @id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\" WHERE \\\"{softCol}\\\" IS NULL;\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT 1 FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = @id AND \\\"{softCol}\\\" IS NULL LIMIT 1;\";"
+                    $"                _existsSql = \"SELECT 1 FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = @id AND \\\"{softCol}\\\" IS NULL LIMIT 1;\";"
                 );
             }
             else
             {
                 sb.AppendLine(
-                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = @id LIMIT 1;\";"
+                    $"                _selectByIdSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = @id LIMIT 1;\";"
                 );
                 sb.AppendLine(
-                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _selectListSql = \"SELECT {allColsAnsi} FROM {tableAnsi} ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\";\";"
+                    $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableAnsi};\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\" ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM {tableAnsi} ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
-                    $"                _deleteSql = \"DELETE FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = @id;\";"
+                    $"                _deleteSql = \"DELETE FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = @id;\";"
                 );
                 sb.AppendLine(
-                    $"                _countSql = \"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\";\";"
+                    $"                _countSql = \"SELECT COUNT(*) FROM {tableAnsi};\";"
                 );
                 sb.AppendLine(
-                    $"                _existsSql = \"SELECT 1 FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" = @id LIMIT 1;\";"
+                    $"                _existsSql = \"SELECT 1 FROM {tableAnsi} WHERE \\\"{pkColName}\\\" = @id LIMIT 1;\";"
                 );
             }
             sb.AppendLine(
-                $"                _insertSql = \"INSERT INTO \\\"{entity.TableName}\\\" ({insertColNamesAnsi}) VALUES ({insertParamNames}){(autoPk ? " RETURNING \\\"" + pkColName + "\\\"" : "")};\";"
+                $"                _insertSql = \"INSERT INTO {tableAnsi} ({insertColNamesAnsi}) VALUES ({insertParamNames}){(autoPk ? " RETURNING \\\"" + pkColName + "\\\"" : "")};\";"
             );
             sb.AppendLine(
-                $"                _updateSql = \"UPDATE \\\"{entity.TableName}\\\" SET {updateSetsAnsi} WHERE \\\"{pkColName}\\\" = @id;\";"
+                $"                _updateSql = \"UPDATE {tableAnsi} SET {updateSetsAnsi} WHERE \\\"{pkColName}\\\" = @id;\";"
             );
             sb.AppendLine("                break;");
             sb.AppendLine("        }");
@@ -2204,13 +2229,13 @@ public class DataGenerator : IIncrementalGenerator
             sb.AppendLine("            string tablePrefix = _dialect switch");
             sb.AppendLine("            {");
             sb.AppendLine(
-                $"                DatabaseDialect.SqlServer => \"INSERT INTO [{entity.TableName}] ({batchColsSql}) VALUES \","
+                $"                DatabaseDialect.SqlServer => \"INSERT INTO {tableSqlServer} ({batchColsSql}) VALUES \","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.MySql => \"INSERT INTO `{entity.TableName}` ({batchColsMySql}) VALUES \","
+                $"                DatabaseDialect.MySql => \"INSERT INTO {tableMySql} ({batchColsMySql}) VALUES \","
             );
             sb.AppendLine(
-                $"                _ => \"INSERT INTO \\\"{entity.TableName}\\\" ({batchColsAnsi}) VALUES \""
+                $"                _ => \"INSERT INTO {tableAnsi} ({batchColsAnsi}) VALUES \""
             );
             sb.AppendLine("            };");
             sb.AppendLine("            sqlSb.Append(tablePrefix);");
@@ -2471,25 +2496,25 @@ public class DataGenerator : IIncrementalGenerator
             if (hasSoftDelete)
             {
                 sb.AppendLine(
-                    $"                DatabaseDialect.SqlServer => \"UPDATE [{entity.TableName}] SET [{softCol}] = SYSUTCDATETIME() WHERE [{pkColName}] IN (\","
+                    $"                DatabaseDialect.SqlServer => \"UPDATE {tableSqlServer} SET [{softCol}] = SYSUTCDATETIME() WHERE [{pkColName}] IN (\","
                 );
                 sb.AppendLine(
-                    $"                DatabaseDialect.MySql => \"UPDATE `{entity.TableName}` SET `{softCol}` = CURRENT_TIMESTAMP WHERE `{pkColName}` IN (\","
+                    $"                DatabaseDialect.MySql => \"UPDATE {tableMySql} SET `{softCol}` = CURRENT_TIMESTAMP WHERE `{pkColName}` IN (\","
                 );
                 sb.AppendLine(
-                    $"                _ => \"UPDATE \\\"{entity.TableName}\\\" SET \\\"{softCol}\\\" = CURRENT_TIMESTAMP WHERE \\\"{pkColName}\\\" IN (\""
+                    $"                _ => \"UPDATE {tableAnsi} SET \\\"{softCol}\\\" = CURRENT_TIMESTAMP WHERE \\\"{pkColName}\\\" IN (\""
                 );
             }
             else
             {
                 sb.AppendLine(
-                    $"                DatabaseDialect.SqlServer => \"DELETE FROM [{entity.TableName}] WHERE [{pkColName}] IN (\","
+                    $"                DatabaseDialect.SqlServer => \"DELETE FROM {tableSqlServer} WHERE [{pkColName}] IN (\","
                 );
                 sb.AppendLine(
-                    $"                DatabaseDialect.MySql => \"DELETE FROM `{entity.TableName}` WHERE `{pkColName}` IN (\","
+                    $"                DatabaseDialect.MySql => \"DELETE FROM {tableMySql} WHERE `{pkColName}` IN (\","
                 );
                 sb.AppendLine(
-                    $"                _ => \"DELETE FROM \\\"{entity.TableName}\\\" WHERE \\\"{pkColName}\\\" IN (\""
+                    $"                _ => \"DELETE FROM {tableAnsi} WHERE \\\"{pkColName}\\\" IN (\""
                 );
             }
             sb.AppendLine("            };");
@@ -2719,7 +2744,7 @@ public class DataGenerator : IIncrementalGenerator
                     sb.AppendLine("            await using var cmd = conn.CreateCommand();");
                     sb.AppendLine("            cmd.Transaction = tx;");
                     string sqlToRun =
-                        method.CustomSql ?? $"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"";
+                        method.CustomSql ?? $"SELECT {allColsAnsi} FROM {tableAnsi}";
                     sb.AppendLine($"            cmd.CommandText = @\"{sqlToRun}\";");
 
                     foreach (var p in method.Parameters)
@@ -2972,16 +2997,16 @@ public class DataGenerator : IIncrementalGenerator
             sb.AppendLine("            string sql = _repo._dialect switch");
             sb.AppendLine("            {");
             sb.AppendLine(
-                $"                DatabaseDialect.SqlServer => hasPaging ? $\"SELECT {allColsSql} FROM [{entity.TableName}]{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT {{_take}} ROWS ONLY;\" : $\"SELECT {allColsSql} FROM [{entity.TableName}]{{BuildWhereClause()}} ORDER BY {{order}};\","
+                $"                DatabaseDialect.SqlServer => hasPaging ? $\"SELECT {allColsSql} FROM {tableSqlServer}{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT {{_take}} ROWS ONLY;\" : $\"SELECT {allColsSql} FROM {tableSqlServer}{{BuildWhereClause()}} ORDER BY {{order}};\","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.MySql => hasPaging ? $\"SELECT {allColsMySql} FROM `{entity.TableName}`{{BuildWhereClause()}} ORDER BY {{order}} LIMIT {{_take}} OFFSET {{_skip}};\" : $\"SELECT {allColsMySql} FROM `{entity.TableName}`{{BuildWhereClause()}} ORDER BY {{order}};\","
+                $"                DatabaseDialect.MySql => hasPaging ? $\"SELECT {allColsMySql} FROM {tableMySql}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT {{_take}} OFFSET {{_skip}};\" : $\"SELECT {allColsMySql} FROM {tableMySql}{{BuildWhereClause()}} ORDER BY {{order}};\","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.Oracle => hasPaging ? $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT {{_take}} ROWS ONLY;\" : $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}};\","
+                $"                DatabaseDialect.Oracle => hasPaging ? $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT {{_take}} ROWS ONLY;\" : $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}};\","
             );
             sb.AppendLine(
-                $"                _ => hasPaging ? $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} LIMIT {{_take}} OFFSET {{_skip}};\" : $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}};\""
+                $"                _ => hasPaging ? $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT {{_take}} OFFSET {{_skip}};\" : $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}};\""
             );
             sb.AppendLine("            };");
             sb.AppendLine(
@@ -3025,16 +3050,16 @@ public class DataGenerator : IIncrementalGenerator
             sb.AppendLine("            string sql = _repo._dialect switch");
             sb.AppendLine("            {");
             sb.AppendLine(
-                $"                DatabaseDialect.SqlServer => _skip > 0 ? $\"SELECT {allColsSql} FROM [{entity.TableName}]{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT TOP 1 {allColsSql} FROM [{entity.TableName}]{{BuildWhereClause()}} ORDER BY {{order}};\","
+                $"                DatabaseDialect.SqlServer => _skip > 0 ? $\"SELECT {allColsSql} FROM {tableSqlServer}{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT TOP 1 {allColsSql} FROM {tableSqlServer}{{BuildWhereClause()}} ORDER BY {{order}};\","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.MySql => _skip > 0 ? $\"SELECT {allColsMySql} FROM `{entity.TableName}`{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT {allColsMySql} FROM `{entity.TableName}`{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1;\","
+                $"                DatabaseDialect.MySql => _skip > 0 ? $\"SELECT {allColsMySql} FROM {tableMySql}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT {allColsMySql} FROM {tableMySql}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1;\","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.Oracle => _skip > 0 ? $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} FETCH FIRST 1 ROWS ONLY;\","
+                $"                DatabaseDialect.Oracle => _skip > 0 ? $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} FETCH FIRST 1 ROWS ONLY;\","
             );
             sb.AppendLine(
-                $"                _ => _skip > 0 ? $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT {allColsAnsi} FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1;\""
+                $"                _ => _skip > 0 ? $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT {allColsAnsi} FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1;\""
             );
             sb.AppendLine("            };");
             sb.AppendLine(
@@ -3069,13 +3094,13 @@ public class DataGenerator : IIncrementalGenerator
             sb.AppendLine("            string sql = _repo._dialect switch");
             sb.AppendLine("            {");
             sb.AppendLine(
-                $"                DatabaseDialect.SqlServer => $\"SELECT COUNT(*) FROM [{entity.TableName}]{{BuildWhereClause()}};\","
+                $"                DatabaseDialect.SqlServer => $\"SELECT COUNT(*) FROM {tableSqlServer}{{BuildWhereClause()}};\","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.MySql => $\"SELECT COUNT(*) FROM `{entity.TableName}`{{BuildWhereClause()}};\","
+                $"                DatabaseDialect.MySql => $\"SELECT COUNT(*) FROM {tableMySql}{{BuildWhereClause()}};\","
             );
             sb.AppendLine(
-                $"                _ => $\"SELECT COUNT(*) FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}};\""
+                $"                _ => $\"SELECT COUNT(*) FROM {tableAnsi}{{BuildWhereClause()}};\""
             );
             sb.AppendLine("            };");
             sb.AppendLine(
@@ -3110,16 +3135,16 @@ public class DataGenerator : IIncrementalGenerator
             sb.AppendLine("            string sql = _repo._dialect switch");
             sb.AppendLine("            {");
             sb.AppendLine(
-                $"                DatabaseDialect.SqlServer => _skip > 0 ? $\"SELECT 1 FROM [{entity.TableName}]{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT TOP 1 1 FROM [{entity.TableName}]{{BuildWhereClause()}};\","
+                $"                DatabaseDialect.SqlServer => _skip > 0 ? $\"SELECT 1 FROM {tableSqlServer}{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT TOP 1 1 FROM {tableSqlServer}{{BuildWhereClause()}};\","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.MySql => _skip > 0 ? $\"SELECT 1 FROM `{entity.TableName}`{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT 1 FROM `{entity.TableName}`{{BuildWhereClause()}} LIMIT 1;\","
+                $"                DatabaseDialect.MySql => _skip > 0 ? $\"SELECT 1 FROM {tableMySql}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT 1 FROM {tableMySql}{{BuildWhereClause()}} LIMIT 1;\","
             );
             sb.AppendLine(
-                $"                DatabaseDialect.Oracle => _skip > 0 ? $\"SELECT 1 FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT 1 FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} FETCH FIRST 1 ROWS ONLY;\","
+                $"                DatabaseDialect.Oracle => _skip > 0 ? $\"SELECT 1 FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} OFFSET {{_skip}} ROWS FETCH NEXT 1 ROWS ONLY;\" : $\"SELECT 1 FROM {tableAnsi}{{BuildWhereClause()}} FETCH FIRST 1 ROWS ONLY;\","
             );
             sb.AppendLine(
-                $"                _ => _skip > 0 ? $\"SELECT 1 FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT 1 FROM \\\"{entity.TableName}\\\"{{BuildWhereClause()}} LIMIT 1;\""
+                $"                _ => _skip > 0 ? $\"SELECT 1 FROM {tableAnsi}{{BuildWhereClause()}} ORDER BY {{order}} LIMIT 1 OFFSET {{_skip}};\" : $\"SELECT 1 FROM {tableAnsi}{{BuildWhereClause()}} LIMIT 1;\""
             );
             sb.AppendLine("            };");
             sb.AppendLine(
@@ -3300,6 +3325,15 @@ public class DataGenerator : IIncrementalGenerator
                     : $"{entity.Namespace}.{entity.Name}TypedRepository";
                 sb.AppendLine($"        services.AddScoped<{typedRepoType}>();");
 
+                // Required by IMigrationContext.GetRepository so a code-first migration can build a repository bound to
+                // the migration connection/transaction.
+                var mapType = string.IsNullOrWhiteSpace(entity.Namespace)
+                    ? $"{entity.Name}Map"
+                    : $"{entity.Namespace}.{entity.Name}Map";
+                sb.AppendLine(
+                    $"        services.AddSingleton<EntityMap<{entity.FullName}, {pkType}>>({mapType}.Instance);"
+                );
+
                 if (entity.RepositoryInterfaceFullName is not null)
                 {
                     sb.AppendLine(
@@ -3460,7 +3494,7 @@ public class DataGenerator : IIncrementalGenerator
                             || p.ColumnName == entity.SoftDeleteColumn
                         );
                     sb.AppendLine(
-                        $"            new(\"{p.ColumnName}\", global::System.Data.DbType.{dbType}, {(p.IsNullable ? "true" : "false")}, {(isPk ? "true" : "false")}, {(isGen ? "true" : "false")}, {(isCon ? "true" : "false")}, {(isTenant ? "true" : "false")}, {(isSoft ? "true" : "false")}, {p.MaxLength ?? 0}, {(p.Precision ?? 0)}, {(p.Scale ?? 0)}),"
+                        $"            new(\"{p.ColumnName}\", global::System.Data.DbType.{dbType}, {(p.IsNullable ? "true" : "false")}, {(isPk ? "true" : "false")}, {(isGen ? "true" : "false")}, {(isCon ? "true" : "false")}, {(isTenant ? "true" : "false")}, {(isSoft ? "true" : "false")}, {p.MaxLength ?? 0}, {(p.Precision ?? 0)}, {(p.Scale ?? 0)}, {(p.IsJson ? "true" : "false")}),"
                     );
                 }
                 sb.AppendLine("        }));");
@@ -3507,8 +3541,10 @@ public class DataGenerator : IIncrementalGenerator
                 var versionProp = entity.Properties.FirstOrDefault(p => p.IsConcurrencyCheck);
                 if (versionProp != null)
                 {
+                    // The concurrency token may be int/short/long; the EntityMap contract uses long, so cast to the
+                    // declared property type instead of emitting an implicit long-to-int assignment.
                     sb.AppendLine(
-                        $"    public override void SetVersion({entity.FullName} entity, long value) => entity.{versionProp.PropertyName} = value;"
+                        $"    public override void SetVersion({entity.FullName} entity, long value) => entity.{versionProp.PropertyName} = ({versionProp.TypeFullName})value;"
                     );
                 }
                 sb.AppendLine(
@@ -3637,11 +3673,16 @@ public class DataGenerator : IIncrementalGenerator
                     $"public sealed class {entity.Name}TypedRepository : global::LinKit.Data.Repository<{entity.FullName}, {pkType}>, global::LinKit.Data.IQuerySource<{entity.FullName}, {entity.Name}Table, {entity.Name}OptionalTable>"
                 );
                 sb.AppendLine("{");
+                // The table accessor is immutable; building it once keeps Query() allocation-free apart from the
+                // query builder itself (the base repository already caches its own accessor).
+                sb.AppendLine(
+                    $"    private readonly {entity.Name}Table _queryTable = new(\"entity\");"
+                );
                 sb.AppendLine(
                     $"    public {entity.Name}TypedRepository(global::LinKit.Data.DataSession session) : base(session, {entity.Name}Map.Instance) {{ }}"
                 );
                 sb.AppendLine(
-                    $"    public new global::LinKit.Data.FluentQuery<{entity.FullName}, {entity.Name}Table> Query() => new(base.Query(), new {entity.Name}Table(\"entity\"));"
+                    $"    public new global::LinKit.Data.FluentQuery<{entity.FullName}, {entity.Name}Table> Query() => new(base.Query(), _queryTable);"
                 );
                 sb.AppendLine(
                     $"    public {entity.Name}Table CreateTable(string alias) => new(alias);"
@@ -3866,18 +3907,15 @@ public class DataGenerator : IIncrementalGenerator
         return sb.ToString();
     }
 
-    private static DataRecordModel? GetDataRecordSemanticModel(GeneratorSyntaxContext ctx)
+    private static DataRecordModel? GetDataRecordSemanticModel(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.Node is not TypeDeclarationSyntax typeDecl)
-            return null;
-        var symbol = ctx.SemanticModel.GetDeclaredSymbol(typeDecl);
-        if (symbol is not INamedTypeSymbol classSymbol)
+        if (ctx.TargetSymbol is not INamedTypeSymbol classSymbol)
             return null;
 
         var attr = classSymbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name is "DataRecordAttribute" or "DataRecord"
+                (IsLinKitAttribute(a, "DataRecordAttribute") || IsLinKitAttribute(a, "DataRecord"))
                 || a.AttributeClass?.ToDisplayString()
                     is "LinKit.Data.DataRecordAttribute"
                         or "LinKit.Data.DataRecord"
@@ -3940,23 +3978,34 @@ public class DataGenerator : IIncrementalGenerator
 
     /// <summary>
     /// True when the type is declared in source. Base types loaded from a referenced assembly expose metadata only
-    /// (no declaring syntax references), which is what <c>LNKDT006</c> warns about.
+    /// (no declaring syntax references), which is what <c>LNKDATA006</c> warns about.
     /// </summary>
     private static bool BaseTypeIsDeclaredInCompilation(INamedTypeSymbol type) =>
         type.DeclaringSyntaxReferences.Length > 0;
 
-    private static DataContextModel? GetDataContextSemanticModel(GeneratorSyntaxContext ctx)
+    /// <summary>
+    /// Matches an attribute by its <c>LinKit.Data</c> namespace and name. Matching the simple name alone treats
+    /// <c>System.ComponentModel.DataAnnotations.Schema.TableAttribute</c>, <c>MaxLengthAttribute</c> and
+    /// <c>ForeignKeyAttribute</c> as LinKit attributes, which silently turns an EF/validation entity into an entity
+    /// whose foreign key is interpreted as a SQL table name.
+    /// </summary>
+    private static bool IsLinKitAttribute(AttributeData attribute, string name)
     {
-        if (ctx.Node is not ClassDeclarationSyntax classDecl)
-            return null;
-        var symbol = ctx.SemanticModel.GetDeclaredSymbol(classDecl);
-        if (symbol is not INamedTypeSymbol classSymbol)
+        var attributeClass = attribute.AttributeClass;
+        return attributeClass is not null
+            && attributeClass.Name == name
+            && attributeClass.ContainingNamespace?.ToDisplayString() == "LinKit.Data";
+    }
+
+    private static DataContextModel? GetDataContextSemanticModel(GeneratorAttributeSyntaxContext ctx)
+    {
+        if (ctx.TargetSymbol is not INamedTypeSymbol classSymbol)
             return null;
 
         var attr = classSymbol
             .GetAttributes()
             .FirstOrDefault(a =>
-                a.AttributeClass?.Name is "DataContextAttribute" or "DataContext"
+                (IsLinKitAttribute(a, "DataContextAttribute") || IsLinKitAttribute(a, "DataContext"))
                 || a.AttributeClass?.ToDisplayString()
                     is "LinKit.Data.DataContextAttribute"
                         or "LinKit.Data.DataContext"
@@ -4048,6 +4097,18 @@ public class DataGenerator : IIncrementalGenerator
         public bool HasFallbackPrimaryKey { get; set; }
         public List<PropertyModel> Properties { get; set; } = new List<PropertyModel>();
         public PropertyModel? PrimaryKey { get; set; }
+
+        /// <summary>
+        /// Returns a shallow copy whose repository contract lives in <paramref name="repositoryNamespace"/>. The lists
+        /// are shared because generation never mutates them; the original pipeline model stays untouched, so its
+        /// structural comparer sees the same values on every run.
+        /// </summary>
+        internal EntityModel WithRepositoryNamespace(string repositoryNamespace)
+        {
+            var copy = (EntityModel)MemberwiseClone();
+            copy.RepositoryInterfaceNamespace = repositoryNamespace;
+            return copy;
+        }
     }
 
     private class CompositeIndexModel

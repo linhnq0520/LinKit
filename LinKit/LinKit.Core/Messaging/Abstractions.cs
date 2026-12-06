@@ -48,8 +48,8 @@ public static class MessageHeaderNames
 
 /// <summary>
 /// Case-insensitive header bag attached to a message. The strongly typed properties are shortcuts over the names in
-/// <see cref="MessageHeaderNames"/>; assigning <see langword="null"/> leaves the bag unchanged, and raw keys remain
-/// accessible through the dictionary interface.
+/// <see cref="MessageHeaderNames"/>; assigning <see langword="null"/> removes the header so a value can be cleared,
+/// and raw keys remain accessible through the dictionary interface.
 /// </summary>
 public class MessageHeaders : Dictionary<string, object>
 {
@@ -64,7 +64,10 @@ public class MessageHeaders : Dictionary<string, object>
     /// </summary>
     /// <param name="collection">Headers to copy; <see langword="null"/> produces an empty bag.</param>
     public MessageHeaders(IEnumerable<KeyValuePair<string, object>>? collection)
-        : base(StringComparer.OrdinalIgnoreCase)
+        : base(
+            collection is ICollection<KeyValuePair<string, object>> known ? known.Count : 0,
+            StringComparer.OrdinalIgnoreCase
+        )
     {
         if (collection != null)
         {
@@ -83,7 +86,9 @@ public class MessageHeaders : Dictionary<string, object>
         get => TryGetValue(MessageHeaderNames.MessageType, out var val) ? val?.ToString() : null;
         set
         {
-            if (value != null)
+            if (value is null)
+                Remove(MessageHeaderNames.MessageType);
+            else
                 this[MessageHeaderNames.MessageType] = value;
         }
     }
@@ -96,7 +101,9 @@ public class MessageHeaders : Dictionary<string, object>
         get => TryGetValue(MessageHeaderNames.CorrelationId, out var val) ? val?.ToString() : null;
         set
         {
-            if (value != null)
+            if (value is null)
+                Remove(MessageHeaderNames.CorrelationId);
+            else
                 this[MessageHeaderNames.CorrelationId] = value;
         }
     }
@@ -110,7 +117,9 @@ public class MessageHeaders : Dictionary<string, object>
             TryGetValue(MessageHeaderNames.DestinationTopic, out var val) ? val?.ToString() : null;
         set
         {
-            if (value != null)
+            if (value is null)
+                Remove(MessageHeaderNames.DestinationTopic);
+            else
                 this[MessageHeaderNames.DestinationTopic] = value;
         }
     }
@@ -123,7 +132,9 @@ public class MessageHeaders : Dictionary<string, object>
         get => TryGetValue(MessageHeaderNames.RoutingKey, out var val) ? val?.ToString() : null;
         set
         {
-            if (value != null)
+            if (value is null)
+                Remove(MessageHeaderNames.RoutingKey);
+            else
                 this[MessageHeaderNames.RoutingKey] = value;
         }
     }
@@ -136,7 +147,9 @@ public class MessageHeaders : Dictionary<string, object>
         get => TryGetValue(MessageHeaderNames.TenantId, out var val) ? val?.ToString() : null;
         set
         {
-            if (value != null)
+            if (value is null)
+                Remove(MessageHeaderNames.TenantId);
+            else
                 this[MessageHeaderNames.TenantId] = value;
         }
     }
@@ -284,6 +297,42 @@ public interface IBrokerProducer
         MessageHeaders? headers,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Publishes an already serialized UTF-8 JSON payload. The outbox path uses this overload so a stored message is
+    /// handed to the broker without being parsed into a <see cref="System.Text.Json.JsonDocument"/> and serialized
+    /// again.
+    /// </summary>
+    /// <param name="topicOrExchange">Topic name for Kafka, exchange name for RabbitMQ.</param>
+    /// <param name="routingKey">Broker routing key; ignored by brokers without routing keys.</param>
+    /// <param name="payload">UTF-8 JSON body to publish as-is.</param>
+    /// <param name="headers">Optional headers; <see cref="MessageHeaderNames.MessageType"/> is used as the type name.</param>
+    /// <param name="cancellationToken">Token that cancels the publish.</param>
+    /// <returns>A task that completes when the broker acknowledged the message.</returns>
+    /// <remarks>
+    /// The default implementation parses the payload and delegates to the object overload so existing custom producers
+    /// keep working; broker adapters override it to avoid the extra copy.
+    /// </remarks>
+    async Task ProduceAsync(
+        string topicOrExchange,
+        string routingKey,
+        ReadOnlyMemory<byte> payload,
+        MessageHeaders? headers,
+        CancellationToken cancellationToken
+    )
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(payload);
+        var effectiveHeaders = headers ?? new MessageHeaders();
+        effectiveHeaders.MessageType ??= "Json";
+        await ProduceAsync(
+                topicOrExchange,
+                routingKey,
+                document.RootElement.Clone(),
+                effectiveHeaders,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
 }
 
 /// <summary>

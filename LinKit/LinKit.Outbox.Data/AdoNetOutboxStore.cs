@@ -3,6 +3,7 @@ using System.Data.Common;
 using System.Globalization;
 using LinKit.Data;
 using LinKit.Outbox;
+using Microsoft.Extensions.Options;
 
 namespace LinKit.Outbox.Data;
 
@@ -29,6 +30,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         "RetryCount",
         "LastError",
         "LockedUntilUtc",
+        "LockOwner",
         "NextAttemptAtUtc",
         "Status",
     };
@@ -61,6 +63,26 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         _time = timeProvider ?? TimeProvider.System;
     }
 
+    /// <summary>Creates the store from the options registered in the container.</summary>
+    /// <param name="factory">Connection factory; its dialect selects the SQL syntax.</param>
+    /// <param name="unitOfWork">Unit of work that decides whether writes join an ambient transaction.</param>
+    /// <param name="options">Retry budget and polling settings.</param>
+    /// <param name="timeProvider">Clock used for leases and scheduling; <see cref="TimeProvider.System"/> when omitted.</param>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The options are invalid.</exception>
+    public AdoNetOutboxStore(
+        IDbConnectionFactory factory,
+        IUnitOfWork unitOfWork,
+        IOptions<OutboxOptions> options,
+        TimeProvider? timeProvider = null
+    )
+        : this(
+            factory,
+            unitOfWork,
+            (options ?? throw new ArgumentNullException(nameof(options))).Value,
+            timeProvider
+        ) { }
+
     /// <summary>
     /// Creates the outbox table and its pending index when they are missing, and adds the <c>Status</c> column to tables
     /// created by an earlier version.
@@ -87,6 +109,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
             $"{Q("RetryCount")} INTEGER NOT NULL",
             $"{Q("LastError")} {textType} NULL",
             $"{Q("LockedUntilUtc")} {dateType} NULL",
+            $"{Q("LockOwner")} {idType} NULL",
             $"{Q("NextAttemptAtUtc")} {dateType} NULL",
             $"{Q("Status")} INTEGER NOT NULL DEFAULT {(int)OutboxMessageStatus.Pending}"
         );
@@ -141,9 +164,35 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         CancellationToken cancellationToken
     )
     {
+        // Columns added after the first release. Each is probed instead of relying on an error code, and the ALTER is
+        // skipped when the column is already present, which keeps this safe to run on every start.
+        await EnsureOptionalColumnAsync(
+                connection,
+                "Status",
+                $"INTEGER NOT NULL DEFAULT {(int)OutboxMessageStatus.Pending}",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        await EnsureOptionalColumnAsync(
+                connection,
+                "LockOwner",
+                $"{AdoNetStoreSupport.GetStringType(_dialect, 36)} NULL",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task EnsureOptionalColumnAsync(
+        DbConnection connection,
+        string columnName,
+        string definition,
+        CancellationToken cancellationToken
+    )
+    {
+        string table = AdoNetStoreSupport.Quote(_dialect, AdoNetStoreSupport.OutboxTable);
         await using var probe = connection.CreateCommand();
-        probe.CommandText =
-            $"SELECT {Q("Status")} FROM {AdoNetStoreSupport.Quote(_dialect, AdoNetStoreSupport.OutboxTable)} WHERE 1 = 0";
+        probe.CommandText = $"SELECT {Q(columnName)} FROM {table} WHERE 1 = 0";
         try
         {
             await probe.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -155,9 +204,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         }
 
         await using var alter = connection.CreateCommand();
-        alter.CommandText =
-            $"ALTER TABLE {AdoNetStoreSupport.Quote(_dialect, AdoNetStoreSupport.OutboxTable)} "
-            + $"ADD {Q("Status")} INTEGER NOT NULL DEFAULT {(int)OutboxMessageStatus.Pending}";
+        alter.CommandText = $"ALTER TABLE {table} ADD {Q(columnName)} {definition}";
         await alter.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -209,7 +256,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                         command.CommandText =
                             $"INSERT INTO {AdoNetStoreSupport.Quote(_dialect, AdoNetStoreSupport.OutboxTable)} "
                             + $"({string.Join(", ", Columns.Select(Q))}) "
-                            + $"VALUES ({P("id")}, {P("messageType")}, {P("payload")}, {P("headers")}, {P("createdAtUtc")}, {P("processedAtUtc")}, {P("retryCount")}, {P("lastError")}, {P("lockedUntilUtc")}, {P("nextAttemptAtUtc")}, {P("status")})";
+                            + $"VALUES ({P("id")}, {P("messageType")}, {P("payload")}, {P("headers")}, {P("createdAtUtc")}, {P("processedAtUtc")}, {P("retryCount")}, {P("lastError")}, {P("lockedUntilUtc")}, {P("lockOwner")}, {P("nextAttemptAtUtc")}, {P("status")})";
                         Add(command, "id", message.Id.ToString("D"));
                         Add(command, "messageType", message.MessageType);
                         Add(command, "payload", message.Payload);
@@ -241,6 +288,12 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                                 ? AdoNetStoreSupport.NormalizeUtc(concrete.LockedUntilUtc.Value)
                                 : null,
                             DbType.DateTime
+                        );
+                        Add(
+                            command,
+                            "lockOwner",
+                            message is OutboxMessage withOwner ? withOwner.LockOwner : null,
+                            DbType.String
                         );
                         Add(
                             command,
@@ -373,6 +426,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         CancellationToken cancellationToken
     )
     {
+        string owner = Guid.NewGuid().ToString("N");
         var claimed = new List<IOutboxMessage>();
         await AdoNetStoreSupport
             .WithTransactionAsync(
@@ -383,12 +437,13 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                     await using var command = connection.CreateCommand();
                     command.Transaction = transaction;
                     command.CommandText =
-                        $"UPDATE {Table} SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
+                        $"UPDATE {Table} SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("LockOwner")} = {P("lockOwner")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
                         + $"WHERE {Q("Id")} IN (SELECT {Q("Id")} FROM {Table} WHERE {PendingPredicate()} "
                         + $"ORDER BY {Q("CreatedAtUtc")} ASC LIMIT {batchSize} FOR UPDATE SKIP LOCKED) "
                         + $"RETURNING {SelectColumns()}";
                     var now = _time.GetUtcNow().UtcDateTime;
                     Add(command, "lockedUntilUtc", now + lease, DbType.DateTime);
+                    Add(command, "lockOwner", owner, DbType.String);
                     AddPendingParameters(command, now);
                     await using var reader = await command
                         .ExecuteReaderAsync(cancellationToken)
@@ -409,6 +464,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
     )
     {
         var output = string.Join(", ", Columns.Select(column => $"INSERTED.{Q(column)}"));
+        string owner = Guid.NewGuid().ToString("N");
         var claimed = new List<IOutboxMessage>();
         await AdoNetStoreSupport
             .WithTransactionAsync(
@@ -418,12 +474,16 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                 {
                     await using var command = connection.CreateCommand();
                     command.Transaction = transaction;
+                    // Order inside the CTE: UPDATE TOP without ORDER BY claims arbitrary rows and can starve the
+                    // oldest messages under load.
                     command.CommandText =
-                        $"UPDATE TOP ({batchSize}) {Table} WITH (ROWLOCK, READPAST) "
-                        + $"SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
-                        + $"OUTPUT {output} WHERE {PendingPredicate()}";
+                        $"WITH pending AS (SELECT TOP ({batchSize}) * FROM {Table} WITH (ROWLOCK, READPAST) "
+                        + $"WHERE {PendingPredicate()} ORDER BY {Q("CreatedAtUtc")} ASC) "
+                        + $"UPDATE pending SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("LockOwner")} = {P("lockOwner")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
+                        + $"OUTPUT {output}";
                     var now = _time.GetUtcNow().UtcDateTime;
                     Add(command, "lockedUntilUtc", now + lease, DbType.DateTime);
+                    Add(command, "lockOwner", owner, DbType.String);
                     AddPendingParameters(command, now);
                     await using var reader = await command
                         .ExecuteReaderAsync(cancellationToken)
@@ -443,6 +503,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         CancellationToken cancellationToken
     )
     {
+        string owner = Guid.NewGuid().ToString("N");
         var claimed = new List<OutboxMessage>();
         await AdoNetStoreSupport
             .WithTransactionAsync(
@@ -478,14 +539,16 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                         Add(update, name, claimed[index].Id.ToString("D"));
                     }
                     update.CommandText =
-                        $"UPDATE {Table} SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
+                        $"UPDATE {Table} SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("LockOwner")} = {P("lockOwner")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
                         + $"WHERE {Q("Id")} IN ({string.Join(", ", names)})";
                     Add(update, "lockedUntilUtc", now + lease, DbType.DateTime);
+                    Add(update, "lockOwner", owner, DbType.String);
                     await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
                     foreach (var message in claimed)
                     {
                         message.LockedUntilUtc = now + lease;
+                        message.LockOwner = owner;
                         message.Status = OutboxMessageStatus.Processing;
                     }
                 },
@@ -505,6 +568,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         CancellationToken cancellationToken
     )
     {
+        string owner = Guid.NewGuid().ToString("N");
         var claimed = new List<IOutboxMessage>();
         await AdoNetStoreSupport
             .WithTransactionAsync(
@@ -534,9 +598,10 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                         await using var update = connection.CreateCommand();
                         update.Transaction = transaction;
                         update.CommandText =
-                            $"UPDATE {Table} SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
+                            $"UPDATE {Table} SET {Q("LockedUntilUtc")} = {P("lockedUntilUtc")}, {Q("LockOwner")} = {P("lockOwner")}, {Q("Status")} = {(int)OutboxMessageStatus.Processing} "
                             + $"WHERE {Q("Id")} = {P("id")} AND {PendingPredicate()}";
                         Add(update, "lockedUntilUtc", now + lease, DbType.DateTime);
+                        Add(update, "lockOwner", owner, DbType.String);
                         Add(update, "id", message.Id.ToString("D"));
                         AddPendingParameters(update, now);
                         if (
@@ -546,6 +611,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                         )
                         {
                             message.LockedUntilUtc = now + lease;
+                            message.LockOwner = owner;
                             message.Status = OutboxMessageStatus.Processing;
                             claimed.Add(message);
                         }
@@ -564,6 +630,22 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
             processed: true,
             error: null,
             nextAttemptAtUtc: null,
+            lockOwner: null,
+            cancellationToken
+        );
+
+    /// <inheritdoc cref="IOutboxStore.MarkProcessedAsync(Guid, string?, CancellationToken)"/>
+    public Task MarkProcessedAsync(
+        Guid messageId,
+        string? lockOwner,
+        CancellationToken cancellationToken = default
+    ) =>
+        UpdateStatusAsync(
+            messageId,
+            processed: true,
+            error: null,
+            nextAttemptAtUtc: null,
+            lockOwner,
             cancellationToken
         );
 
@@ -573,13 +655,39 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         string error,
         DateTime? nextAttemptAtUtc,
         CancellationToken cancellationToken = default
-    ) => UpdateStatusAsync(messageId, processed: false, error, nextAttemptAtUtc, cancellationToken);
+    ) =>
+        UpdateStatusAsync(
+            messageId,
+            processed: false,
+            error,
+            nextAttemptAtUtc,
+            lockOwner: null,
+            cancellationToken
+        );
+
+    /// <inheritdoc cref="IOutboxStore.MarkFailedAsync(Guid, string, DateTime?, string?, CancellationToken)"/>
+    public Task MarkFailedAsync(
+        Guid messageId,
+        string error,
+        DateTime? nextAttemptAtUtc,
+        string? lockOwner,
+        CancellationToken cancellationToken = default
+    ) =>
+        UpdateStatusAsync(
+            messageId,
+            processed: false,
+            error,
+            nextAttemptAtUtc,
+            lockOwner,
+            cancellationToken
+        );
 
     private async Task UpdateStatusAsync(
         Guid messageId,
         bool processed,
         string? error,
         DateTime? nextAttemptAtUtc,
+        string? lockOwner,
         CancellationToken cancellationToken
     )
     {
@@ -588,11 +696,20 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
             .ConfigureAwait(false);
         await using var command = session.Connection.CreateCommand();
         command.Transaction = session.Transaction;
+
+        // Fencing: a publisher whose lease was reclaimed must not overwrite the new owner's state.
+        string where = $"WHERE {Q("Id")} = {P("id")}";
+        if (lockOwner is not null)
+        {
+            where += $" AND {Q("LockOwner")} = {P("lockOwner")}";
+            Add(command, "lockOwner", lockOwner, DbType.String);
+        }
+
         if (processed)
         {
             command.CommandText =
-                $"UPDATE {Table} SET {Q("ProcessedAtUtc")} = {P("processedAtUtc")}, {Q("LastError")} = NULL, {Q("LockedUntilUtc")} = NULL, "
-                + $"{Q("Status")} = {(int)OutboxMessageStatus.Processed} WHERE {Q("Id")} = {P("id")}";
+                $"UPDATE {Table} SET {Q("ProcessedAtUtc")} = {P("processedAtUtc")}, {Q("LastError")} = NULL, {Q("LockedUntilUtc")} = NULL, {Q("LockOwner")} = NULL, "
+                + $"{Q("Status")} = {(int)OutboxMessageStatus.Processed} {where}";
             Add(command, "processedAtUtc", _time.GetUtcNow().UtcDateTime, DbType.DateTime);
         }
         else
@@ -600,9 +717,9 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
             // Dead-letter as soon as the new retry count reaches the budget; the CASE reads the pre-update value.
             command.CommandText =
                 $"UPDATE {Table} SET {Q("RetryCount")} = {Q("RetryCount")} + 1, {Q("LastError")} = {P("lastError")}, "
-                + $"{Q("NextAttemptAtUtc")} = {P("nextAttemptAtUtc")}, {Q("LockedUntilUtc")} = NULL, "
+                + $"{Q("NextAttemptAtUtc")} = {P("nextAttemptAtUtc")}, {Q("LockedUntilUtc")} = NULL, {Q("LockOwner")} = NULL, "
                 + $"{Q("Status")} = CASE WHEN {Q("RetryCount")} + 1 >= {P("maxRetries")} THEN {(int)OutboxMessageStatus.DeadLettered} ELSE {(int)OutboxMessageStatus.Pending} END "
-                + $"WHERE {Q("Id")} = {P("id")}";
+                + where;
             Add(command, "lastError", error, DbType.String);
             Add(
                 command,
@@ -616,8 +733,46 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         }
         Add(command, "id", messageId.ToString("D"));
         var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        if (affected != 1)
-            throw new KeyNotFoundException($"Outbox message '{messageId}' does not exist.");
+        if (affected == 1)
+            return;
+
+        if (lockOwner is not null)
+            throw new OutboxLeaseLostException(messageId);
+
+        throw new KeyNotFoundException($"Outbox message '{messageId}' does not exist.");
+    }
+
+    /// <inheritdoc/>
+    public async Task<int> PurgeProcessedAsync(
+        DateTime olderThanUtc,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+
+        string cutoff = AdoNetStoreSupport.ParameterPrefix(_dialect) + "cutoff";
+        string processed = ((int)OutboxMessageStatus.Processed).ToString(CultureInfo.InvariantCulture);
+        string predicate =
+            $"{Q("Status")} = {processed} AND {Q("ProcessedAtUtc")} IS NOT NULL AND {Q("ProcessedAtUtc")} < {cutoff}";
+        string sql = _dialect switch
+        {
+            DatabaseDialect.SqlServer =>
+                $"DELETE TOP ({batchSize}) FROM {Table} WHERE {predicate}",
+            DatabaseDialect.Oracle =>
+                $"DELETE FROM {Table} WHERE {predicate} AND ROWNUM <= {batchSize}",
+            _ =>
+                $"DELETE FROM {Table} WHERE {Q("Id")} IN (SELECT {Q("Id")} FROM {Table} WHERE {predicate} LIMIT {batchSize})",
+        };
+
+        await using var session = await AdoNetStoreSupport
+            .OpenAsync(_factory, _unitOfWork, cancellationToken)
+            .ConfigureAwait(false);
+        await using var command = session.Connection.CreateCommand();
+        command.Transaction = session.Transaction;
+        command.CommandText = sql;
+        Add(command, "cutoff", AdoNetStoreSupport.NormalizeUtc(olderThanUtc), DbType.DateTime);
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private string Table => AdoNetStoreSupport.Quote(_dialect, AdoNetStoreSupport.OutboxTable);
@@ -681,6 +836,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
             ),
             LastError = AdoNetStoreSupport.ReadNullableString(reader, "LastError"),
             LockedUntilUtc = AdoNetStoreSupport.ReadNullableUtcDateTime(reader, "LockedUntilUtc"),
+            LockOwner = AdoNetStoreSupport.ReadNullableString(reader, "LockOwner"),
             NextAttemptAtUtc = AdoNetStoreSupport.ReadNullableUtcDateTime(
                 reader,
                 "NextAttemptAtUtc"

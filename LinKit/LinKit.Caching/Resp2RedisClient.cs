@@ -64,6 +64,22 @@ public sealed class LinKitRedisOptions
     /// </summary>
     public string? TlsHost { get; set; }
 
+    /// <summary>
+    /// Enables handling of <c>MOVED</c>/<c>ASK</c> redirects from a Redis Cluster node. When disabled (the default) a
+    /// redirect is reported as a configuration error instead of silently taking the cache down. Cluster mode supports
+    /// single-key commands; multi-key commands that span slots are rejected by the server.
+    /// </summary>
+    public bool ClusterMode { get; set; }
+
+    /// <summary>
+    /// How long a pooled connection may sit idle before it is validated with <c>PING</c> when rented. NAT/load-balancer
+    /// idle timeouts otherwise hand out half-open sockets, producing one bogus miss per reuse.
+    /// </summary>
+    public TimeSpan IdlePingAfter { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Maximum time allowed for the idle <c>PING</c> before the connection is discarded.</summary>
+    public TimeSpan PingTimeout { get; set; } = TimeSpan.FromSeconds(1);
+
     /// <summary>Time-to-live applied when a write does not specify one explicitly.</summary>
     public TimeSpan DefaultTtl { get; set; } = TimeSpan.FromMinutes(60);
 
@@ -96,6 +112,10 @@ public sealed class LinKitRedisOptions
             errors.Add("ConnectTimeout must be positive.");
         if (ReadTimeout <= TimeSpan.Zero)
             errors.Add("ReadTimeout must be positive.");
+        if (IdlePingAfter < TimeSpan.Zero)
+            errors.Add("IdlePingAfter cannot be negative.");
+        if (PingTimeout <= TimeSpan.Zero)
+            errors.Add("PingTimeout must be positive.");
 
         return errors;
     }
@@ -105,12 +125,39 @@ public sealed class LinKitRedisOptions
 /// Thrown when the Redis server replies with a protocol error (-ERR ...), e.g. a wrong password,
 /// an invalid SELECT database or a wrong-type operation. Never swallowed as a cache miss.
 /// </summary>
-public sealed class RedisServerException : Exception
+public class RedisServerException : Exception
 {
     /// <summary>Creates the exception from the server's error text.</summary>
     /// <param name="message">The <c>-ERR</c> message returned by Redis.</param>
     public RedisServerException(string message)
         : base(message) { }
+
+    /// <summary>Creates the exception from the server's error text and an underlying protocol error.</summary>
+    /// <param name="message">Description of the failure.</param>
+    /// <param name="innerException">Underlying protocol error.</param>
+    public RedisServerException(string message, Exception innerException)
+        : base(message, innerException) { }
+}
+
+/// <summary>
+/// Thrown when a Redis Cluster node answers with <c>-MOVED</c> or <c>-ASK</c>. The client retries the command against
+/// the advertised node when <see cref="LinKitRedisOptions.ClusterMode"/> is enabled.
+/// </summary>
+internal sealed class RedisRedirectException : RedisServerException
+{
+    public RedisRedirectException(string message, string host, int port, bool ask)
+        : base(message)
+    {
+        Host = host;
+        Port = port;
+        Ask = ask;
+    }
+
+    public string Host { get; }
+
+    public int Port { get; }
+
+    public bool Ask { get; }
 }
 
 /// <summary>
@@ -124,8 +171,31 @@ public sealed class Resp2RedisClient : IDisposable
     private readonly LinKitRedisOptions _options;
     private readonly ILogger _logger;
     private readonly ConcurrentBag<PooledConnection> _pool = new();
+
+    /// <summary>
+    /// Bounds the total number of open sockets, not just the number of pooled ones. Each created connection holds one
+    /// permit for its lifetime; the permit is released when the connection is destroyed. Without it a burst of cache
+    /// misses opened one socket per caller (thousands of TLS handshakes and file descriptors).
+    /// </summary>
+    private readonly SemaphoreSlim _socketSlots = new(MaxPoolSize, MaxPoolSize);
+
+    private const int MaxRedirects = 3;
+
+    /// <summary>Node advertised by the last <c>MOVED</c>/<c>ASK</c> reply; commands are retried there.</summary>
+    private volatile NodeEndpoint? _redirect;
+
+    private int _askPending;
+
+    private sealed record NodeEndpoint(string Host, int Port);
     private readonly string _keyPrefix;
     private const int MaxPoolSize = 32;
+
+    /// <summary>Upper bound for a single bulk reply (512 MB). A hostile or broken endpoint must not be able to make
+    /// the process allocate an arbitrary buffer from a length header.</summary>
+    private const int MaxBulkLength = 512 * 1024 * 1024;
+
+    /// <summary>Upper bound for one array reply (1 million elements), which also bounds reply nesting cost.</summary>
+    private const int MaxArrayLength = 1_000_000;
 
     /// <summary>Hard stop for SCAN loops so a misbehaving server cannot spin forever.</summary>
     private const int MaxScanIterations = 10_000;
@@ -452,7 +522,7 @@ public sealed class Resp2RedisClient : IDisposable
         finally
         {
             if (failed)
-                conn.Dispose();
+                DestroyConnection(conn);
             else
                 Return(conn);
         }
@@ -571,6 +641,50 @@ public sealed class Resp2RedisClient : IDisposable
         CancellationToken ct
     )
     {
+        for (var redirectAttempt = 0; ; redirectAttempt++)
+        {
+            try
+            {
+                return await ExecuteOnceAsync(operation, key, build, ct).ConfigureAwait(false);
+            }
+            catch (RedisRedirectException redirect)
+            {
+                if (!_options.ClusterMode)
+                {
+                    // A plain single-node client cannot serve a cluster node. Fail fast with an actionable message
+                    // instead of turning every cache call into an exception or, worse, a miss.
+                    throw new RedisServerException(
+                        $"The Redis server at {_options.Host}:{_options.Port} replied '{redirect.Message}', which means it is a cluster node. "
+                            + "Set LinKitRedisOptions.ClusterMode = true to follow redirects, or connect through a cluster-aware proxy.",
+                        redirect
+                    );
+                }
+
+                if (redirectAttempt >= MaxRedirects)
+                    throw;
+
+                _redirect = new NodeEndpoint(redirect.Host, redirect.Port);
+                if (redirect.Ask)
+                    _askPending = 1;
+
+                _logger.LogDebug(
+                    "Redis {Operation} redirected to {Host}:{Port} ({Kind}).",
+                    operation,
+                    redirect.Host,
+                    redirect.Port,
+                    redirect.Ask ? "ASK" : "MOVED"
+                );
+            }
+        }
+    }
+
+    private async Task<Reply?> ExecuteOnceAsync(
+        string operation,
+        string? key,
+        Action<ArrayBufferWriter<byte>> build,
+        CancellationToken ct
+    )
+    {
         PooledConnection? conn = await RentAsync(ct).ConfigureAwait(false);
         if (conn is null)
         {
@@ -585,6 +699,19 @@ public sealed class Resp2RedisClient : IDisposable
         {
             using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(_options.ReadTimeout);
+
+            // ASK applies to exactly one command: the redirected node only serves the key after ASKING.
+            if (Interlocked.Exchange(ref _askPending, 0) != 0)
+            {
+                var asking = new ArrayBufferWriter<byte>(32);
+                AppendHeader(asking, 1);
+                AppendBulkString(asking, "ASKING");
+                await WriteAsync(conn, asking, cts.Token).ConfigureAwait(false);
+                Reply askReply = await ReadReplyAsync(conn, cts.Token).ConfigureAwait(false);
+                if (askReply is not { Kind: ReplyKind.SimpleString } || !IsOk(askReply.Text))
+                    throw new RedisServerException($"Unexpected ASKING reply: {askReply.Text}");
+            }
+
             await WriteAsync(conn, buffer, cts.Token).ConfigureAwait(false);
             return await ReadReplyAsync(conn, cts.Token).ConfigureAwait(false);
         }
@@ -608,7 +735,7 @@ public sealed class Resp2RedisClient : IDisposable
         finally
         {
             if (failed)
-                conn.Dispose();
+                DestroyConnection(conn);
             else
                 Return(conn);
         }
@@ -623,17 +750,84 @@ public sealed class Resp2RedisClient : IDisposable
     private static bool IsOk(string text) =>
         string.Equals(text, "OK", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Parses <c>MOVED &lt;slot&gt; &lt;host&gt;:&lt;port&gt;</c> and <c>ASK &lt;slot&gt; &lt;host&gt;:&lt;port&gt;</c>.</summary>
+    private static bool TryParseRedirect(
+        string error,
+        out string host,
+        out int port,
+        out bool ask
+    )
+    {
+        host = string.Empty;
+        port = 0;
+        ask = false;
+
+        if (string.IsNullOrEmpty(error))
+            return false;
+
+        string[] parts = error.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 3)
+            return false;
+
+        if (string.Equals(parts[0], "MOVED", StringComparison.OrdinalIgnoreCase))
+            ask = false;
+        else if (string.Equals(parts[0], "ASK", StringComparison.OrdinalIgnoreCase))
+            ask = true;
+        else
+            return false;
+
+        string endpoint = parts[2];
+        int colon = endpoint.LastIndexOf(':');
+        if (colon <= 0 || colon == endpoint.Length - 1)
+            return false;
+
+        host = endpoint.Substring(0, colon).Trim('[', ']');
+        return int.TryParse(
+                endpoint.AsSpan(colon + 1),
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out port
+            )
+            && port is > 0 and <= 65535;
+    }
+
     private async Task<PooledConnection?> RentAsync(CancellationToken ct)
     {
         while (_pool.TryTake(out PooledConnection? existing))
         {
-            if (existing.IsConnected)
+            if (
+                existing.IsConnected
+                && (
+                    _options.IdlePingAfter == TimeSpan.Zero
+                    || Environment.TickCount64 - existing.LastReturnedTicks
+                        < (long)_options.IdlePingAfter.TotalMilliseconds
+                )
+            )
             {
                 return existing;
             }
-            existing.Dispose();
+
+            // The socket looked connected but has been idle long enough that a NAT/load-balancer may have dropped it.
+            // TcpClient.Connected reports the last observed state, so a PING is the only reliable check.
+            if (existing.IsConnected && await IsAliveAsync(existing, ct).ConfigureAwait(false))
+            {
+                existing.LastReturnedTicks = Environment.TickCount64;
+                return existing;
+            }
+
+            DestroyConnection(existing);
         }
 
+        // Wait for a socket slot before creating a connection. Returning null is a cache miss, which is the same
+        // degradation used for every other transient Redis failure.
+        if (!await _socketSlots.WaitAsync(_options.ConnectTimeout, ct).ConfigureAwait(false))
+            return null;
+
+        NodeEndpoint? target = _redirect;
+        string host = target?.Host ?? _options.Host;
+        int port = target?.Port ?? _options.Port;
+
+        bool slotHeld = true;
         PooledConnection? conn = null;
         TcpClient? tcp = null;
         try
@@ -645,8 +839,7 @@ public sealed class Resp2RedisClient : IDisposable
             )
             {
                 connectCts.CancelAfter(_options.ConnectTimeout);
-                await tcp.ConnectAsync(_options.Host, _options.Port, connectCts.Token)
-                    .ConfigureAwait(false);
+                await tcp.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
             }
 
             Stream transport = await OpenTransportAsync(tcp, ct).ConfigureAwait(false);
@@ -695,17 +888,26 @@ public sealed class Resp2RedisClient : IDisposable
                 }
             }
 
+            slotHeld = false; // the returned connection owns the permit now
             return conn;
         }
         catch (Exception ex) when (IsTransient(ex, ct))
         {
             conn?.Dispose();
             tcp?.Dispose();
+            if (slotHeld)
+                _socketSlots.Release();
+            if (target is not null)
+            {
+                // The redirected node is gone; fall back to the configured seed node on the next attempt.
+                _redirect = null;
+                _askPending = 0;
+            }
             _logger.LogWarning(
                 ex,
                 "Redis connection to {Host}:{Port} failed.",
-                _options.Host,
-                _options.Port
+                host,
+                port
             );
             return null;
         }
@@ -713,6 +915,13 @@ public sealed class Resp2RedisClient : IDisposable
         {
             conn?.Dispose();
             tcp?.Dispose();
+            if (slotHeld)
+                _socketSlots.Release();
+            if (target is not null)
+            {
+                _redirect = null;
+                _askPending = 0;
+            }
             if (ex is RedisServerException)
             {
                 // Bad credentials / invalid database must fail visibly, not masquerade as perpetual misses.
@@ -760,12 +969,45 @@ public sealed class Resp2RedisClient : IDisposable
     {
         if (conn.IsConnected && _pool.Count < MaxPoolSize)
         {
+            conn.LastReturnedTicks = Environment.TickCount64;
             _pool.Add(conn);
         }
         else
         {
-            conn.Dispose();
+            DestroyConnection(conn);
         }
+    }
+
+    /// <summary>Sends an idle <c>PING</c> and checks for <c>PONG</c>. Any failure marks the connection unusable.</summary>
+    private async Task<bool> IsAliveAsync(PooledConnection conn, CancellationToken ct)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(_options.PingTimeout);
+
+            var buffer = new ArrayBufferWriter<byte>(32);
+            AppendHeader(buffer, 1);
+            AppendBulkString(buffer, "PING");
+            await WriteAsync(conn, buffer, cts.Token).ConfigureAwait(false);
+
+            Reply reply = await ReadReplyAsync(conn, cts.Token).ConfigureAwait(false);
+            return reply is { Kind: ReplyKind.SimpleString }
+                && string.Equals(reply.Text, "PONG", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Idle Redis connection failed its PING check and will be replaced.");
+            conn.MarkDisconnected();
+            return false;
+        }
+    }
+
+    private void DestroyConnection(PooledConnection conn)
+    {
+        conn.Dispose();
+        // Every created connection holds exactly one slot permit; destroying it (rather than pooling it) frees it.
+        _socketSlots.Release();
     }
 
     private static async ValueTask WriteAsync(
@@ -874,8 +1116,16 @@ public sealed class Resp2RedisClient : IDisposable
                 return Reply.Simple(header.Substring(1));
 
             case '-':
+            {
                 // Server-side error: the connection is still usable, but the caller must see the failure.
-                throw new RedisServerException(header.Substring(1));
+                string error = header.Substring(1);
+                if (TryParseRedirect(error, out string redirectHost, out int redirectPort, out bool ask))
+                {
+                    throw new RedisRedirectException(error, redirectHost, redirectPort, ask);
+                }
+
+                throw new RedisServerException(error);
+            }
 
             case ':':
                 if (
@@ -911,6 +1161,14 @@ public sealed class Resp2RedisClient : IDisposable
                     return Reply.Nil;
                 }
 
+                if (length > MaxBulkLength)
+                {
+                    conn.MarkDisconnected();
+                    throw new InvalidDataException(
+                        $"Redis bulk reply of {length} bytes exceeds the {MaxBulkLength}-byte limit."
+                    );
+                }
+
                 byte[] data = new byte[length];
                 await conn.ReadExactAsync(data, ct).ConfigureAwait(false);
                 await conn.ReadExactAsync(conn.CrlfScratch, ct).ConfigureAwait(false);
@@ -936,6 +1194,14 @@ public sealed class Resp2RedisClient : IDisposable
                     return Reply.Nil;
                 }
 
+                if (count > MaxArrayLength)
+                {
+                    conn.MarkDisconnected();
+                    throw new InvalidDataException(
+                        $"Redis array reply of {count} elements exceeds the {MaxArrayLength}-element limit."
+                    );
+                }
+
                 Reply[] items = new Reply[count];
                 for (int i = 0; i < count; i++)
                 {
@@ -957,6 +1223,8 @@ public sealed class Resp2RedisClient : IDisposable
         {
             conn.Dispose();
         }
+
+        _socketSlots.Dispose();
     }
 
     private enum ReplyKind
@@ -1004,12 +1272,16 @@ public sealed class Resp2RedisClient : IDisposable
         public Stream Stream { get; }
         public byte[] CrlfScratch { get; } = new byte[2];
 
+        /// <summary><see cref="Environment.TickCount64"/> of the last time the connection was returned to the pool.</summary>
+        public long LastReturnedTicks { get; set; }
+
         public bool IsConnected => !_disconnected && _tcp.Connected;
 
         public PooledConnection(TcpClient tcp, Stream stream)
         {
             _tcp = tcp;
             Stream = stream;
+            LastReturnedTicks = Environment.TickCount64;
         }
 
         public void MarkDisconnected() => _disconnected = true;

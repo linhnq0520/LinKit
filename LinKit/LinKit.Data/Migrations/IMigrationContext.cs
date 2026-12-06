@@ -96,13 +96,52 @@ public interface IMigrationContext
         where TEntity : class;
 
     /// <summary>
-    /// Resolves a strongly-typed LinKit entity repository from the current service provider.
+    /// Resolves the <see cref="IRepository{TEntity,TId}"/> registered in dependency injection (the generated adapter).
+    /// It is convenient for reads, but it opens its own connection; use <see cref="GetMigrationRepository{TEntity,TId}"/>
+    /// when the write must join the migration transaction.
     /// </summary>
     /// <typeparam name="TEntity">Entity type.</typeparam>
     /// <typeparam name="TId">Primary key type.</typeparam>
-    /// <returns>The scoped repository, so migration writes join the ambient transaction.</returns>
+    /// <returns>The repository registered in the migration scope.</returns>
     IRepository<TEntity, TId> GetRepository<TEntity, TId>()
         where TEntity : class;
+
+    /// <summary>
+    /// Resolves the DI repository for a tenant. Implementations that cannot bind a tenant (including the default one)
+    /// delegate to <see cref="GetRepository{TEntity,TId}()"/>; use
+    /// <see cref="GetMigrationRepository{TEntity,TId}"/> when tenant and transaction must both be enforced.
+    /// </summary>
+    /// <typeparam name="TEntity">Entity type.</typeparam>
+    /// <typeparam name="TId">Primary key type.</typeparam>
+    /// <param name="tenantId">Tenant to write as.</param>
+    /// <returns>The repository registered in the migration scope.</returns>
+    IRepository<TEntity, TId> GetRepository<TEntity, TId>(string? tenantId)
+        where TEntity : class => GetRepository<TEntity, TId>();
+
+    /// <summary>
+    /// Resolves a <see cref="Repository{TEntity,TKey}"/> bound to the migration connection/transaction and to the
+    /// supplied tenant. Prefer this over <see cref="GetRepository{TEntity,TId}()"/> for code-first data migrations:
+    /// the generated <c>IRepository</c> adapter opens its own connection, while this repository joins the migration
+    /// transaction and applies tenant filtering.
+    /// </summary>
+    /// <typeparam name="TEntity">Entity type.</typeparam>
+    /// <typeparam name="TId">Primary key type.</typeparam>
+    /// <param name="tenantId">Tenant to write as, or <see langword="null"/> to use the <see cref="UseTenant"/> scope.</param>
+    /// <returns>A repository bound to the migration transaction.</returns>
+    /// <exception cref="NotSupportedException">The context implementation does not expose a transactional repository.</exception>
+    Repository<TEntity, TId> GetMigrationRepository<TEntity, TId>(string? tenantId = null)
+        where TEntity : class =>
+        throw new NotSupportedException(
+            "This IMigrationContext implementation does not expose a repository bound to the migration transaction."
+        );
+
+    /// <summary>
+    /// Establishes a tenant for repositories returned by <see cref="GetMigrationRepository{TEntity,TId}"/> until the
+    /// returned scope is disposed. This is how a code-first migration seeds tenant-scoped rows without raw SQL.
+    /// </summary>
+    /// <param name="tenantId">Tenant to use; must be a valid tenant id.</param>
+    /// <returns>A scope that restores the previous tenant when disposed.</returns>
+    IDisposable UseTenant(string tenantId) => NoopScope.Instance;
 
     /// <summary>
     /// Renames a table column while preserving existing data across SQLite, PostgreSQL, SQL Server, MySQL and Oracle.
@@ -144,4 +183,12 @@ public interface IMigrationContext
     /// <param name="ct">Token used to cancel the command.</param>
     /// <returns>A task that completes when the table is dropped.</returns>
     Task DropTableAsync(string tableName, CancellationToken ct = default);
+}
+
+/// <summary>Tenant scope used by the default <see cref="IMigrationContext.UseTenant"/> implementation.</summary>
+internal sealed class NoopScope : IDisposable
+{
+    public static readonly NoopScope Instance = new();
+
+    public void Dispose() { }
 }

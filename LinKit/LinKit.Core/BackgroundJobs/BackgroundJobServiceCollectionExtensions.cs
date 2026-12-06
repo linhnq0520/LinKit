@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace LinKit.Core.BackgroundJobs;
@@ -27,8 +28,12 @@ public static class BackgroundJobServiceCollectionExtensions
             return services;
         }
 
-        services.AddSingleton<BackgroundJobManager>();
-        services.AddSingleton<IBackgroundJobTrigger>(sp =>
+        // The manager depends on IOptionsMonitor<BackgroundJobConfig>. Registering the options infrastructure here
+        // makes the public helper usable on its own instead of failing at first resolve.
+        services.AddOptions<BackgroundJobConfig>();
+
+        services.TryAddSingleton<BackgroundJobManager>();
+        services.TryAddSingleton<IBackgroundJobTrigger>(sp =>
             sp.GetRequiredService<BackgroundJobManager>()
         );
         services.AddHostedService(sp => sp.GetRequiredService<BackgroundJobManager>());

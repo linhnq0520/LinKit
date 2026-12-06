@@ -333,7 +333,7 @@ Generated Core APIs now live in the consuming assembly's `<RootNamespace>.Genera
 
 | Parameter     | Type         | Description                                                                  |
 | :------------ | :----------- | :--------------------------------------------------------------------------- |
-| `Lifetime`    | `int`/`Enum` | `0`: Scoped, `1`: Singleton, `2`: Transient (based on your Enum definition). |
+| `Lifetime`    | `int`/`Enum` | `0`: Transient, `1`: Scoped, `2`: Singleton (matches `LinKit.Core.Abstractions.Lifetime`). |
 | `ServiceType` | `Type`       | (Optional) Specify a specific interface/base class to register.              |
 | `Key`         | `string`     | (Optional) Registers the service as a **Keyed Service**.                     |
 | `IsGeneric`   | `bool`       | (Optional) Set to `true` for Open Generic classes (`Class<T>`).              |
@@ -464,7 +464,7 @@ public class ExportCatalogHandler : IQueryHandler<ExportCatalogQuery, FileRespon
     public Task<FileResponse> HandleAsync(ExportCatalogQuery query, CancellationToken ct)
     {
         var csvBytes = "Id,Name\n1,Product A"u8.ToArray();
-        return Task.FromResult(FileResponse.Bytes(
+        return Task.FromResult(FileResponse.FromBytes(
             csvBytes,
             contentType: "text/csv",
             fileDownloadName: "products.csv"
@@ -649,7 +649,7 @@ builder.AddBackgroundJobs("BackgroundJobsConfig.json");
 var app = builder.Build();
 ```
 
-This registers the `BackgroundJobManager` and `IBackgroundJobTrigger`, which will automatically start, stop, and reload jobs based on your configuration.
+This registers the `BackgroundJobManager` and `IBackgroundJobTrigger`, which will automatically start, stop, and reload jobs based on your configuration. It also registers the generated job mapper and a keyed mediator; call the generated `AddLinKitCqrs()` from your composition root as usual so handlers and pipeline behaviors are registered.
 
 **Step 4 (Optional): Trigger a Job On Demand**
 
@@ -695,6 +695,7 @@ Below is a detailed description of each property available in the job configurat
 | Property              | Type            | Description                                                                                                                                                                                       |
 | --------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Name`                | `string`        | **Required.** The unique identifier for the job. This must exactly match the name provided in the `[BackgroundJob("MyUniqueJobName")]` attribute.                                                 |
+| `AssemblyName`        | `string`        | **Required.** Assembly that declares the `[BackgroundJob]` handler. It is the key of the generated `IBackgroundJobMapper`/`IMediator` registrations; leave it empty and the job silently no-ops.    |
 | `IsActive`            | `bool`          | Determines if the job is enabled. If set to `false`, the job will not run. Changes are detected at runtime.                                                                                       |
 | `IsLogHistory`        | `bool`          | Optional. If `true`, the job's execution history (start time, end time, success status, and errors) will be logged. Defaults to `false`.                                                          |
 | `RunOnStart`          | `bool`          | If `true`, the job will execute once immediately upon application start (or when the job is activated via config change), and then follow its regular schedule. Defaults to `false`.              |
@@ -708,7 +709,7 @@ Below is a detailed description of each property available in the job configurat
 | `MaxParallel`         | `int`           | The maximum number of instances of this job that can run concurrently. Defaults to `1`; values below `1` are treated as `1`. Useful for long-running jobs to prevent overlap.                     |
 | `EmbeddedData`        | `string` (JSON) | An optional string value that is passed directly to the EmbeddedData property of your command. This can be a simple string, a JSON object, or any other format you wish to parse in your handler. |
 
-> **Note:** `ExecutionId` is **not** a configuration property. LinKit generates a new 32-character identifier for every execution, sets it on `BackgroundJobCommand.ExecutionId` before invoking your handler, and exposes the same value via `JobExecutionContextAccessor.CurrentExecutionId` for the duration of the run.
+> **Note:** `ExecutionId` is **not** a configuration property. LinKit generates a new 32-character identifier for every execution and sets it on `BackgroundJobCommand.ExecutionId` before invoking your handler. Read it from the command; there is no ambient accessor.
 
 ---
 
@@ -1178,3 +1179,15 @@ MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main
 
 ---
 
+
+## Reliability hardening
+
+- Background-job schedules parse `TimeOfDay` with `TimeOnly.TryParseExact` and `CultureInfo.InvariantCulture`, so a server locale whose time separator is not `:` no longer breaks a daily job. Invalid values log a warning and retry after five minutes.
+- A zero, negative or sub-millisecond interval is rejected instead of turning the runner loop into a CPU spin; the scheduler returns at least 100 ms.
+- Delays longer than a day are waited in chunks instead of being shortened to a five-minute poll.
+- Execution history is written from a **fresh DI scope** and `IJobHistoryLogger` is resolved only when `IsLogHistory` is enabled, so a failed handler cannot lose its history record (and high-frequency jobs do not build a logger graph per run).
+- `MessageHeaders` typed setters now remove the header when assigned `null`.
+
+### Performance notes
+
+- `IBrokerProducer` also accepts `ReadOnlyMemory<byte>` (UTF-8 JSON) so a stored payload can be published without being parsed and serialized again. The default implementation keeps custom producers working.

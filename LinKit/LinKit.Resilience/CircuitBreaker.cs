@@ -36,14 +36,22 @@ public class CircuitBreakerState
     private long _probeStartedTimestamp;
     private bool _halfOpenProbeInFlight;
     private long _generation;
+    private int _state;
 
     /// <summary>Creates a closed breaker bound to the supplied clock.</summary>
     /// <param name="timeProvider">Clock used for break and probe durations; defaults to <see cref="TimeProvider.System"/>.</param>
     public CircuitBreakerState(TimeProvider? timeProvider = null) =>
         _time = timeProvider ?? TimeProvider.System;
 
-    /// <summary>The current breaker state.</summary>
-    public CircuitState State { get; private set; } = CircuitState.Closed;
+    /// <summary>
+    /// The current breaker state. Reads are volatile because the state is written under the breaker lock and read
+    /// from call sites and metrics that do not take it.
+    /// </summary>
+    public CircuitState State
+    {
+        get => (CircuitState)Volatile.Read(ref _state);
+        private set => Volatile.Write(ref _state, (int)value);
+    }
 
     /// <summary>Determines whether an operation may run, without reporting the generation.</summary>
     /// <param name="durationSeconds">Length of the open window before a probe is admitted.</param>
@@ -128,10 +136,29 @@ public class CircuitBreakerState
     /// <summary>Records a failed attempt and opens the breaker once <paramref name="threshold"/> is reached.</summary>
     /// <param name="threshold">Number of consecutive failures that trips the breaker; a failure during a half-open
     /// probe opens it immediately.</param>
-    public void OnFailure(int threshold)
+    /// <remarks>
+    /// Prefer <see cref="OnFailure(int, long)"/>: without a generation, a failure admitted before a state transition
+    /// can reopen a breaker that has already recovered.
+    /// </remarks>
+    public void OnFailure(int threshold) => OnFailureCore(threshold, generation: null);
+
+    /// <summary>
+    /// Records a failed attempt admitted under <paramref name="generation"/> (see
+    /// <see cref="CanExecute(int, out long)"/>). Outcomes from an older generation are ignored, which mirrors
+    /// <see cref="OnSuccess(long)"/> and stops a slow failure from reopening a breaker that a newer probe closed.
+    /// </summary>
+    /// <param name="threshold">Number of consecutive failures that trips the breaker.</param>
+    /// <param name="generation">Generation captured when the operation was admitted.</param>
+    public void OnFailure(int threshold, long generation) =>
+        OnFailureCore(threshold, generation);
+
+    private void OnFailureCore(int threshold, long? generation)
     {
         lock (_lock)
         {
+            if (generation.HasValue && generation.Value != _generation)
+                return;
+
             _consecutiveFailures++;
             _halfOpenProbeInFlight = false;
             if (_consecutiveFailures >= threshold || State == CircuitState.HalfOpen)

@@ -60,6 +60,13 @@ public interface IOutboxMessage
     /// </summary>
     OutboxMessageStatus Status =>
         ProcessedAtUtc is not null ? OutboxMessageStatus.Processed : OutboxMessageStatus.Pending;
+
+    /// <summary>
+    /// Opaque token that identifies the publisher instance holding the lease. Durable stores pass it back when
+    /// marking the message processed or failed so a worker whose lease expired cannot overwrite the new owner's row.
+    /// Stores that do not implement lease fencing return <see langword="null"/>.
+    /// </summary>
+    string? LockOwner => null;
 }
 
 /// <summary>
@@ -106,6 +113,12 @@ public class OutboxMessage : IOutboxMessage
     /// message; once it elapses the row is claimable again so a crashed publisher cannot stall the queue.
     /// </summary>
     public DateTime? LockedUntilUtc { get; set; }
+
+    /// <summary>
+    /// Token of the publisher that owns the current lease. Used as a fencing token: status transitions are only
+    /// applied when the owner still matches.
+    /// </summary>
+    public string? LockOwner { get; set; }
 
     /// <summary>
     /// Earliest UTC time for the next delivery attempt after a failure. The exponential backoff schedule is

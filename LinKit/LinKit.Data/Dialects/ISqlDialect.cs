@@ -124,6 +124,14 @@ internal static class SqlDialectHelper
 {
     public static string EscapeLiteral(string value) => value.Replace("'", "''");
 
+    /// <summary>
+    /// Returns the unquoted <c>schema.table</c> name used by metadata lookups such as <c>OBJECT_ID</c>. SQL Server
+    /// resolves <c>OBJECT_ID('Orders')</c> against the caller's default schema, so a schema-qualified table must be
+    /// fully qualified here as well.
+    /// </summary>
+    public static string QualifiedObjectName(TableSchemaMetadata table) =>
+        string.IsNullOrEmpty(table.Schema) ? table.TableName : $"{table.Schema}.{table.TableName}";
+
     public static string EscapeMySqlLiteral(string value) =>
         value.Replace("\\", "\\\\").Replace("'", "''");
 
@@ -655,7 +663,13 @@ public class SqlServerDialect : ISqlDialect
             : QuoteIdentifier(table.TableName);
 
         sb.AppendLine(
-            $"IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = N'{SqlDialectHelper.EscapeLiteral(table.TableName)}')"
+            $"IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = N'{SqlDialectHelper.EscapeLiteral(table.TableName)}'"
+                + (
+                    string.IsNullOrEmpty(table.Schema)
+                        ? string.Empty
+                        : $" AND SCHEMA_NAME(schema_id) = N'{SqlDialectHelper.EscapeLiteral(table.Schema)}'"
+                )
+                + ")"
         );
         sb.AppendLine("BEGIN");
         sb.Append($"    CREATE TABLE {tableRef} (");
@@ -725,7 +739,7 @@ public class SqlServerDialect : ISqlDialect
             ? $"DEFAULT {column.DefaultValueSql} {(column.IsNullable ? "NULL" : "NOT NULL")}"
             : (column.IsNullable ? "NULL" : $"NOT NULL DEFAULT {GetSafeDefaultSql(column)}");
 
-        return $"IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'{SqlDialectHelper.EscapeLiteral(table.TableName)}') AND name = N'{SqlDialectHelper.EscapeLiteral(column.ColumnName)}') "
+        return $"IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'{SqlDialectHelper.EscapeLiteral(SqlDialectHelper.QualifiedObjectName(table))}') AND name = N'{SqlDialectHelper.EscapeLiteral(column.ColumnName)}') "
             + $"ALTER TABLE {tableRef} ADD {QuoteIdentifier(column.ColumnName)} {MapSqlType(column)} {nullability};";
     }
 
@@ -739,7 +753,7 @@ public class SqlServerDialect : ISqlDialect
             ? $"{QuoteIdentifier(table.Schema!)}.{QuoteIdentifier(table.TableName)}"
             : QuoteIdentifier(table.TableName);
 
-        return $"IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = N'{SqlDialectHelper.EscapeLiteral(idxName)}' AND object_id = OBJECT_ID(N'{SqlDialectHelper.EscapeLiteral(table.TableName)}')) "
+        return $"IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = N'{SqlDialectHelper.EscapeLiteral(idxName)}' AND object_id = OBJECT_ID(N'{SqlDialectHelper.EscapeLiteral(SqlDialectHelper.QualifiedObjectName(table))}')) "
             + $"CREATE {unique}INDEX {QuoteIdentifier(idxName)} ON {tableRef} ({QuoteIdentifier(column.ColumnName)});";
     }
 
@@ -758,7 +772,7 @@ public class SqlServerDialect : ISqlDialect
             System.Linq.Enumerable.Select(index.ColumnNames, QuoteIdentifier)
         );
 
-        return $"IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = N'{SqlDialectHelper.EscapeLiteral(index.IndexName)}' AND object_id = OBJECT_ID(N'{SqlDialectHelper.EscapeLiteral(table.TableName)}')) "
+        return $"IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = N'{SqlDialectHelper.EscapeLiteral(index.IndexName)}' AND object_id = OBJECT_ID(N'{SqlDialectHelper.EscapeLiteral(SqlDialectHelper.QualifiedObjectName(table))}')) "
             + $"CREATE {unique}INDEX {QuoteIdentifier(index.IndexName)} ON {tableRef} ({cols});";
     }
 
@@ -981,7 +995,7 @@ public class MySqlDialect : ISqlDialect
 
     /// <inheritdoc/>
     public string GenerateGetExistingColumnsSql(TableSchemaMetadata table) =>
-        $"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{SqlDialectHelper.EscapeMySqlLiteral(table.TableName)}';";
+        $"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = {(string.IsNullOrEmpty(table.Schema) ? "DATABASE()" : $"'{SqlDialectHelper.EscapeMySqlLiteral(table.Schema)}'")} AND TABLE_NAME = '{SqlDialectHelper.EscapeMySqlLiteral(table.TableName)}';";
 
     /// <inheritdoc/>
     public string GenerateGetExistingIndexesSql(TableSchemaMetadata table) =>

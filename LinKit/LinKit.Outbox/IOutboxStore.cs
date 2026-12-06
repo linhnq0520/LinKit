@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using LinKit.Core.Messaging;
 
 namespace LinKit.Outbox;
 
@@ -53,6 +54,20 @@ public interface IOutboxStore
     Task MarkProcessedAsync(Guid messageId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Marks a message as processed, but only when <paramref name="lockOwner"/> still owns the lease. Stores that
+    /// implement fencing throw <see cref="OutboxLeaseLostException"/> when the row has been reclaimed, so a slow
+    /// publisher cannot overwrite the state written by the new owner.
+    /// </summary>
+    /// <param name="messageId">Identifier of the dispatched message.</param>
+    /// <param name="lockOwner">Lease owner captured by <see cref="ClaimPendingAsync"/>.</param>
+    /// <param name="cancellationToken">Token used to abort the update.</param>
+    Task MarkProcessedAsync(
+        Guid messageId,
+        string? lockOwner,
+        CancellationToken cancellationToken = default
+    ) => MarkProcessedAsync(messageId, cancellationToken);
+
+    /// <summary>
     /// Records a failed delivery attempt. <paramref name="nextAttemptAtUtc"/> schedules the next attempt; when the
     /// message has exhausted <see cref="OutboxOptions.MaxRetries"/> it must be moved to
     /// <see cref="OutboxMessageStatus.DeadLettered"/> and stop being returned by <see cref="GetPendingAsync"/>.
@@ -65,6 +80,18 @@ public interface IOutboxStore
         DateTime? nextAttemptAtUtc,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Records a failed delivery attempt, but only when <paramref name="lockOwner"/> still owns the lease. See
+    /// <see cref="MarkProcessedAsync(Guid, string?, CancellationToken)"/> for the fencing contract.
+    /// </summary>
+    Task MarkFailedAsync(
+        Guid messageId,
+        string error,
+        DateTime? nextAttemptAtUtc,
+        string? lockOwner,
+        CancellationToken cancellationToken = default
+    ) => MarkFailedAsync(messageId, error, nextAttemptAtUtc, cancellationToken);
 
     /// <summary>
     /// Atomically claims pending messages for <paramref name="lease"/> so other publisher instances skip them.
@@ -85,6 +112,21 @@ public interface IOutboxStore
         int batchSize = 100,
         CancellationToken cancellationToken = default
     ) => Task.FromResult<IReadOnlyList<IOutboxMessage>>(Array.Empty<IOutboxMessage>());
+
+    /// <summary>
+    /// Deletes processed messages older than <paramref name="olderThanUtc"/>. Without a purge the outbox table grows
+    /// forever and the claim query slows down for every deployment. The default returns zero so existing custom stores
+    /// keep compiling.
+    /// </summary>
+    /// <param name="olderThanUtc">Processed messages with a timestamp before this instant are removed.</param>
+    /// <param name="batchSize">Maximum number of messages removed by this call.</param>
+    /// <param name="cancellationToken">Token used to abort the delete.</param>
+    /// <returns>Number of rows removed.</returns>
+    Task<int> PurgeProcessedAsync(
+        DateTime olderThanUtc,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    ) => Task.FromResult(0);
 }
 
 /// <summary>
@@ -131,12 +173,14 @@ public class InMemoryOutboxStore : IOutboxStore
                 Id = msg.Id,
                 MessageType = msg.MessageType,
                 Payload = msg.Payload,
-                Headers = msg.Headers,
+                // Copy the headers so a caller that keeps mutating its bag cannot change a persisted message.
+                Headers = msg.Headers is null ? null : new MessageHeaders(msg.Headers),
                 CreatedAtUtc = msg.CreatedAtUtc,
                 ProcessedAtUtc = msg.ProcessedAtUtc,
                 RetryCount = msg.RetryCount,
                 LastError = msg.LastError,
                 LockedUntilUtc = concrete.LockedUntilUtc,
+                LockOwner = concrete.LockOwner,
                 NextAttemptAtUtc = concrete.NextAttemptAtUtc,
                 Status = msg.Status,
             };
@@ -175,6 +219,7 @@ public class InMemoryOutboxStore : IOutboxStore
     )
     {
         var now = _time.GetUtcNow().UtcDateTime;
+        var owner = Guid.NewGuid().ToString("N");
         var claimed = new List<IOutboxMessage>();
         foreach (var message in _messages.Values.OrderBy(x => x.CreatedAtUtc))
         {
@@ -185,11 +230,60 @@ public class InMemoryOutboxStore : IOutboxStore
                 if (!IsDue(message, now))
                     continue;
                 message.LockedUntilUtc = now + lease;
+                message.LockOwner = owner;
                 message.Status = OutboxMessageStatus.Processing;
             }
-            claimed.Add(message);
+
+            // Hand out a snapshot: two publishers that claim the same row after a lease expiry must not share (and
+            // mutate) one instance.
+            claimed.Add(
+                new OutboxMessage
+                {
+                    Id = message.Id,
+                    MessageType = message.MessageType,
+                    Payload = message.Payload,
+                    Headers = message.Headers is null ? null : new MessageHeaders(message.Headers),
+                    CreatedAtUtc = message.CreatedAtUtc,
+                    ProcessedAtUtc = message.ProcessedAtUtc,
+                    RetryCount = message.RetryCount,
+                    LastError = message.LastError,
+                    LockedUntilUtc = message.LockedUntilUtc,
+                    NextAttemptAtUtc = message.NextAttemptAtUtc,
+                    Status = message.Status,
+                    LockOwner = message.LockOwner,
+                }
+            );
         }
         return Task.FromResult<IReadOnlyList<IOutboxMessage>>(claimed);
+    }
+
+    /// <inheritdoc/>
+    public Task<int> PurgeProcessedAsync(
+        DateTime olderThanUtc,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+
+        int removed = 0;
+        foreach (var pair in _messages)
+        {
+            if (removed >= batchSize)
+                break;
+
+            var message = pair.Value;
+            if (message.Status != OutboxMessageStatus.Processed)
+                continue;
+
+            if (message.ProcessedAtUtc is not { } processedAt || processedAt >= olderThanUtc)
+                continue;
+
+            if (_messages.TryRemove(pair.Key, out _))
+                removed++;
+        }
+
+        return Task.FromResult(removed);
     }
 
     /// <summary>Messages that exhausted retries and are no longer delivered.</summary>
@@ -216,16 +310,34 @@ public class InMemoryOutboxStore : IOutboxStore
         string error,
         DateTime? nextAttemptAtUtc,
         CancellationToken cancellationToken = default
+    ) => MarkFailedCore(messageId, error, nextAttemptAtUtc, lockOwner: null);
+
+    /// <inheritdoc/>
+    public Task MarkFailedAsync(
+        Guid messageId,
+        string error,
+        DateTime? nextAttemptAtUtc,
+        string? lockOwner,
+        CancellationToken cancellationToken = default
+    ) => MarkFailedCore(messageId, error, nextAttemptAtUtc, lockOwner);
+
+    private Task MarkFailedCore(
+        Guid messageId,
+        string error,
+        DateTime? nextAttemptAtUtc,
+        string? lockOwner
     )
     {
         if (_messages.TryGetValue(messageId, out var message))
         {
             lock (message)
             {
+                EnsureLeaseOwner(message, lockOwner, messageId);
                 message.RetryCount++;
                 message.LastError = error;
                 message.NextAttemptAtUtc = nextAttemptAtUtc;
                 message.LockedUntilUtc = null;
+                message.LockOwner = null;
                 message.Status =
                     message.RetryCount >= _options.MaxRetries
                         ? OutboxMessageStatus.DeadLettered
@@ -236,18 +348,45 @@ public class InMemoryOutboxStore : IOutboxStore
     }
 
     /// <inheritdoc/>
-    public Task MarkProcessedAsync(Guid messageId, CancellationToken cancellationToken = default)
+    public Task MarkProcessedAsync(Guid messageId, CancellationToken cancellationToken = default) =>
+        MarkProcessedCore(messageId, lockOwner: null);
+
+    /// <inheritdoc/>
+    public Task MarkProcessedAsync(
+        Guid messageId,
+        string? lockOwner,
+        CancellationToken cancellationToken = default
+    ) => MarkProcessedCore(messageId, lockOwner);
+
+    private Task MarkProcessedCore(Guid messageId, string? lockOwner)
     {
         if (_messages.TryGetValue(messageId, out var message))
         {
             lock (message)
             {
+                EnsureLeaseOwner(message, lockOwner, messageId);
                 message.ProcessedAtUtc = _time.GetUtcNow().UtcDateTime;
                 message.LastError = null;
                 message.LockedUntilUtc = null;
+                message.LockOwner = null;
                 message.Status = OutboxMessageStatus.Processed;
             }
         }
         return Task.CompletedTask;
+    }
+
+    private static void EnsureLeaseOwner(
+        OutboxMessage message,
+        string? lockOwner,
+        Guid messageId
+    )
+    {
+        if (lockOwner is null)
+            return;
+
+        if (!string.Equals(message.LockOwner, lockOwner, StringComparison.Ordinal))
+        {
+            throw new OutboxLeaseLostException(messageId);
+        }
     }
 }

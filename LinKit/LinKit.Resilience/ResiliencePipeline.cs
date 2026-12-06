@@ -34,6 +34,12 @@ public sealed class ResilienceOptions
     /// <summary>Decides if an exception is transient. Default: everything except cancellation and open circuits.</summary>
     public Func<Exception, bool>? ShouldRetry { get; set; }
 
+    /// <summary>
+    /// Optional server-directed delay (for example a <c>Retry-After</c> header). When it returns a value, it replaces
+    /// the computed backoff for that attempt and is still capped by <see cref="MaxRetryDelay"/>.
+    /// </summary>
+    public Func<Exception, TimeSpan?>? RetryAfter { get; set; }
+
     /// <summary>Throws when a value is outside its supported range.</summary>
     /// <exception cref="ArgumentOutOfRangeException">A retry, timeout or breaker value is invalid.</exception>
     public void Validate()
@@ -53,8 +59,13 @@ public sealed class ResilienceOptions
                 nameof(MaxRetryDelay),
                 "Maximum retry delay cannot be negative."
             );
-        if (Timeout is { } timeout && timeout < TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(Timeout), "Timeout cannot be negative.");
+        if (MaxRetries > 0 && MaxRetryDelay < RetryDelay)
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxRetryDelay),
+                "Maximum retry delay cannot be smaller than the base retry delay."
+            );
+        if (Timeout is { } timeout && timeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(Timeout), "Timeout must be positive.");
         if (BreakerFailureThreshold < 0)
             throw new ArgumentOutOfRangeException(
                 nameof(BreakerFailureThreshold),
@@ -135,16 +146,26 @@ public static class ResiliencePipeline
             }
             catch (Exception ex)
             {
-                breaker?.OnFailure(options.BreakerFailureThreshold);
-
                 bool retryable =
                     ex is not CircuitBreakerOpenException
                     && (options.ShouldRetry?.Invoke(ex) ?? ex is not OperationCanceledException);
-                if (!retryable || attempt >= options.MaxRetries)
-                    throw;
 
-                await Task.Delay(ComputeDelay(options, attempt), time, cancellationToken)
-                    .ConfigureAwait(false);
+                if (!retryable || attempt >= options.MaxRetries)
+                {
+                    // Count one failure per operation, not per attempt: counting every attempt would open the
+                    // breaker mid-retry and replace the real exception with CircuitBreakerOpenException.
+                    breaker?.OnFailure(options.BreakerFailureThreshold, generation);
+                    throw;
+                }
+
+                TimeSpan delay =
+                    options.RetryAfter?.Invoke(ex) is { } serverDelay
+                        ? TimeSpan.FromMilliseconds(
+                            Math.Min(serverDelay.TotalMilliseconds, options.MaxRetryDelay.TotalMilliseconds)
+                        )
+                        : ComputeDelay(options, attempt);
+
+                await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -215,11 +236,13 @@ public static class ResiliencePipeline
             BackoffType.Linear => attempt + 1,
             _ => Math.Pow(2, Math.Min(attempt, 20)),
         };
-        var jitter = 1 + (Random.Shared.NextDouble() * 0.2 - 0.1); // +/-10% to avoid thundering herd
-        var ms = Math.Min(
-            o.RetryDelay.TotalMilliseconds * factor * jitter,
+        // Cap first, then jitter: applying jitter before the cap makes every caller retry at exactly the cap once
+        // the exponential term exceeds it, which is the thundering herd the jitter exists to prevent.
+        double capped = Math.Min(
+            o.RetryDelay.TotalMilliseconds * factor,
             o.MaxRetryDelay.TotalMilliseconds
         );
-        return TimeSpan.FromMilliseconds(ms);
+        double jittered = capped * (0.9 + (Random.Shared.NextDouble() * 0.2));
+        return TimeSpan.FromMilliseconds(jittered);
     }
 }

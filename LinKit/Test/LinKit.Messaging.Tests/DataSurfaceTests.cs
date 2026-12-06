@@ -83,6 +83,28 @@ public sealed class DataSurfaceTests
     }
 
     [Fact]
+    public async Task BuildingAQueryDoesNotRebuildTheColumnPlan()
+    {
+        await using var harness = await SeedAsync();
+
+        // Warm up JIT and the lazily built root plan.
+        for (int i = 0; i < 10; i++)
+            _ = harness.Products.Query();
+
+        const int iterations = 1_000;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < iterations; i++)
+            _ = harness.Products.Query();
+        long bytesPerQuery = (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        // A query builder plus its fluent wrapper are expected; a per-column table/plan rebuild is not.
+        Assert.True(
+            bytesPerQuery < 500,
+            $"Query() allocated {bytesPerQuery} bytes per call; the table/projection plan is being rebuilt."
+        );
+    }
+
+    [Fact]
     public void PolicyFiltersArePushedIntoTheWhereClauseInsteadOfADerivedTable()
     {
         var session = RenderingSession();

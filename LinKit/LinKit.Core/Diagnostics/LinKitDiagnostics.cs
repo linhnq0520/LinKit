@@ -158,14 +158,16 @@ public class TracingPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TR
         );
 
         long startTimestamp = Stopwatch.GetTimestamp();
+        bool failed = false;
         try
         {
-            var response = await next();
+            var response = await next().ConfigureAwait(false);
             activity?.SetStatus(ActivityStatusCode.Ok);
             return response;
         }
         catch (Exception ex)
         {
+            failed = true;
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             activity?.AddEvent(
                 new ActivityEvent(
@@ -181,13 +183,18 @@ public class TracingPipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TR
         }
         finally
         {
-            LinKitDiagnostics.RequestExecutionCounter.Add(
-                1,
-                new KeyValuePair<string, object?>("request", requestName)
-            );
+            // TagList is a stack-allocated list: this removes the KeyValuePair[] allocation that the params overload
+            // made on every request, for both instruments, and adds the status dimension needed for error rates.
+            var tags = new TagList
+            {
+                { "request", requestName },
+                { "kind", IsCommand ? "command" : "query" },
+                { "status", failed ? "error" : "ok" },
+            };
+            LinKitDiagnostics.RequestExecutionCounter.Add(1, tags);
             LinKitDiagnostics.RequestExecutionDuration.Record(
                 Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
-                new KeyValuePair<string, object?>("request", requestName)
+                tags
             );
         }
     }

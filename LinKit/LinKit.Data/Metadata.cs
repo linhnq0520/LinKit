@@ -24,6 +24,7 @@ namespace LinKit.Data;
 /// <param name="Length">Declared length for string or binary columns; zero when unbounded.</param>
 /// <param name="Precision">Declared numeric precision; zero when not applicable.</param>
 /// <param name="Scale">Declared numeric scale; zero when not applicable.</param>
+/// <param name="Json">Whether the column stores a JSON document; PostgreSQL binds it as <c>jsonb</c>.</param>
 public sealed record ColumnModel(
     string Name,
     DbType Type,
@@ -35,7 +36,8 @@ public sealed record ColumnModel(
     bool SoftDelete = false,
     int Length = 0,
     byte Precision = 0,
-    byte Scale = 0
+    byte Scale = 0,
+    bool Json = false
 );
 
 /// <summary>
@@ -46,9 +48,64 @@ public sealed record ColumnModel(
 /// <param name="Columns">Columns in declaration order.</param>
 public sealed record TableModel(string Name, string? Schema, IReadOnlyList<ColumnModel> Columns)
 {
+    private ColumnModel? _key;
+    private ColumnModel? _softDeleteColumn;
+    private ColumnModel? _versionColumn;
+    private bool _keyResolved;
+    private bool _softDeleteResolved;
+    private bool _versionResolved;
+    private int? _tenantColumnCount;
+
     /// <summary>Returns the primary key column.</summary>
     /// <exception cref="InvalidOperationException">The table has zero or several primary key columns.</exception>
-    public ColumnModel Key => Columns.Single(column => column.PrimaryKey);
+    /// <remarks>The lookup is cached: <see cref="Repository{TEntity,TKey}"/> asks for it on every write.</remarks>
+    public ColumnModel Key
+    {
+        get
+        {
+            if (!_keyResolved)
+            {
+                _key = Columns.Single(column => column.PrimaryKey);
+                _keyResolved = true;
+            }
+
+            return _key!;
+        }
+    }
+
+    /// <summary>The soft-delete column, or <see langword="null"/> when the table is not soft-deletable.</summary>
+    public ColumnModel? SoftDeleteColumn
+    {
+        get
+        {
+            if (!_softDeleteResolved)
+            {
+                _softDeleteColumn = Columns.SingleOrDefault(column => column.SoftDelete);
+                _softDeleteResolved = true;
+            }
+
+            return _softDeleteColumn;
+        }
+    }
+
+    /// <summary>The optimistic concurrency column, or <see langword="null"/> when the table has none.</summary>
+    public ColumnModel? VersionColumn
+    {
+        get
+        {
+            if (!_versionResolved)
+            {
+                _versionColumn = Columns.SingleOrDefault(column => column.Version);
+                _versionResolved = true;
+            }
+
+            return _versionColumn;
+        }
+    }
+
+    /// <summary>Number of tenant discriminator columns. Cached because writes check it on every batch.</summary>
+    public int TenantColumnCount =>
+        _tenantColumnCount ??= Columns.Count(column => column.Tenant);
 }
 
 /// <summary>

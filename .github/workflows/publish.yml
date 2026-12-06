@@ -45,7 +45,7 @@ jobs:
       - name: Build
         run: >
           dotnet build LinKit/LinKit.sln --no-restore -c Release
-          -warnaserror:RS2002,IL2026,IL2060,IL2067,IL2072,IL2075,IL2091,IL3050
+          -warnaserror:RS2002,RS2007,IL2026,IL2060,IL2067,IL2072,IL2075,IL2091,IL3050
 
       - name: Test
         run: dotnet test LinKit/LinKit.sln --no-build -c Release
@@ -117,7 +117,7 @@ jobs:
           expected=$(find LinKit -name '*.csproj' -not -path '*/obj/*' -not -path '*/bin/*' \
             | xargs -r -n1 basename \
             | grep -E '^LinKit\.' \
-            | grep -vE '\.(Generator|Tests|AotSmoke)\.csproj$' \
+            | grep -vE '\.(Generator|Tests|AotSmoke|Benchmarks)\.csproj$' \
             | wc -l)
           echo "Packed $count of $expected packable projects."
           if [ "$count" -ne "$expected" ]; then

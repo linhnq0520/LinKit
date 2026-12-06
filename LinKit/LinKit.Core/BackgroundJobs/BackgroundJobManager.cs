@@ -64,11 +64,14 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
                 return;
 
             _stopped = true;
-            _changeSubscription?.Dispose();
             runners = _jobs.Values.ToArray();
             _jobs.Clear();
             stoppingTasks = _stoppingTasks.ToArray();
         }
+
+        // Disposed outside the lock: IOptionsMonitor.OnChange callbacks take the same lock, so disposing here while
+        // holding it can deadlock with an in-flight configuration reload.
+        _changeSubscription?.Dispose();
 
         IEnumerable<Task> awaitedStoppingTasks = cancellationToken.CanBeCanceled
             ? stoppingTasks.Select(task => task.WaitAsync(cancellationToken))
@@ -135,7 +138,21 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
 
     private void LoadOrUpdateJobs(BackgroundJobConfig config)
     {
+        try
+        {
+            LoadOrUpdateJobsCore(config);
+        }
+        catch (Exception ex)
+        {
+            // This method runs on the options-reload thread; an exception here would tear down the reload pipeline.
+            _logger?.LogError(ex, "Failed to apply the background job configuration; keeping the running jobs.");
+        }
+    }
+
+    private void LoadOrUpdateJobsCore(BackgroundJobConfig config)
+    {
         var runnersToStop = new List<(JobRunner Runner, TaskCompletionSource Completion)>();
+        var timeProvider = _sp.GetService<TimeProvider>();
         lock (_lock)
         {
             if (_stopped)
@@ -144,9 +161,36 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
             var activeJobsFromConfig = new Dictionary<string, JobConfig>(
                 StringComparer.OrdinalIgnoreCase
             );
-            foreach (var job in config.BackgroundJobs.Where(j => j.IsActive))
+            foreach (var job in config.BackgroundJobs ?? [])
             {
-                activeJobsFromConfig[job.Name] = job;
+                if (!job.IsActive)
+                    continue;
+
+                if (string.IsNullOrWhiteSpace(job.Name))
+                {
+                    _logger?.LogWarning(
+                        "Ignoring an active background job with an empty Name; a name is required to resolve its handler."
+                    );
+                    continue;
+                }
+
+                if (!activeJobsFromConfig.TryAdd(job.Name, job))
+                {
+                    // Last-wins silently would make the schedule depend on JSON ordering; report the duplicate.
+                    _logger?.LogWarning(
+                        "Ignoring duplicate background job definition [{Job}]; keep one entry per job name.",
+                        job.Name
+                    );
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(job.AssemblyName))
+                {
+                    _logger?.LogWarning(
+                        "Job [{Job}] has no AssemblyName. The generated mapper is registered per assembly, so the job cannot resolve its handler.",
+                        job.Name
+                    );
+                }
             }
 
             var runningJobNames = _jobs.Keys.ToList();
@@ -178,7 +222,7 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
                         );
                         QueueRunnerStop(existingRunner, runnersToStop);
 
-                        var newRunner = new JobRunner(newJobConfig, _sp);
+                        var newRunner = new JobRunner(newJobConfig, _sp, timeProvider);
                         _jobs[newJobConfig.Name] = newRunner;
                         newRunner.Start();
                     }
@@ -189,7 +233,7 @@ public class BackgroundJobManager : IHostedService, IBackgroundJobTrigger
                         "Starting new or reactivated job {Job}.",
                         newJobConfig.Name
                     );
-                    var newRunner = new JobRunner(newJobConfig, _sp);
+                    var newRunner = new JobRunner(newJobConfig, _sp, timeProvider);
                     _jobs[newJobConfig.Name] = newRunner;
                     newRunner.Start();
                 }

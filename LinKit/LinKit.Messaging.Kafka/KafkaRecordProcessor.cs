@@ -15,12 +15,12 @@ internal static class KafkaRecordProcessor
         ILogger? logger,
         int attempt = 1,
         int maxAttempts = 0,
-        Func<Exception, Task>? deadLetter = null)
+        Func<Exception, Task>? deadLetter = null
+    )
     {
         try
         {
             await processMessage();
-            commitOffset();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -40,7 +40,7 @@ internal static class KafkaRecordProcessor
                 try
                 {
                     await deadLetter(ex);
-                    commitOffset();
+                    TryCommit(commitOffset, topic, key, logger);
                     return;
                 }
                 catch (Exception dlqEx) when (dlqEx is not OperationCanceledException)
@@ -57,6 +57,28 @@ internal static class KafkaRecordProcessor
                 attempt);
             seekToRecord();
             await Task.Delay(retryDelay, cancellationToken);
+            return;
+        }
+
+        // The handler succeeded. A commit failure (rebalance, Local_State, IllegalGeneration) must not be treated as a
+        // handler failure: seeking here would reprocess a message that was already handled and eventually dead-letter it
+        // even though it succeeded. The broker redelivers the record to the new owner of the partition instead.
+        TryCommit(commitOffset, topic, key, logger);
+    }
+
+    private static void TryCommit(Action commitOffset, string topic, string? key, ILogger? logger)
+    {
+        try
+        {
+            commitOffset();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                ex,
+                "Could not commit the Kafka offset for topic {Topic} (Key: {Key}). The record was processed; the broker may redeliver it.",
+                topic,
+                key);
         }
     }
 }

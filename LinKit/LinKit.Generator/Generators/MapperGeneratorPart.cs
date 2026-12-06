@@ -551,6 +551,11 @@ public static class MapperGeneratorPart
         LambdaExpressionSyntax? srcLambda = null;
         if (inv.Expression is MemberAccessExpressionSyntax { Name: GenericNameSyntax gns })
         {
+            // Guard the argument count: a half-written ConvertWith in the editor must not crash the generator with
+            // CS8785 (IndexOutOfRangeException). Diagnostics are reported where possible; here we simply skip.
+            if (inv.ArgumentList.Arguments.Count < 2)
+                return (null, null);
+
             convType = (
                 model.GetTypeInfo(gns.TypeArgumentList.Arguments[0]).Type as INamedTypeSymbol
             )?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
@@ -560,7 +565,10 @@ public static class MapperGeneratorPart
         else if (inv.ArgumentList.Arguments.Count == 3)
         {
             var typeOf = inv.ArgumentList.Arguments[0].Expression as TypeOfExpressionSyntax;
-            convType = (model.GetTypeInfo(typeOf!.Type).Type as INamedTypeSymbol)?.ToDisplayString(
+            if (typeOf is null)
+                return (null, null);
+
+            convType = (model.GetTypeInfo(typeOf.Type).Type as INamedTypeSymbol)?.ToDisplayString(
                 SymbolDisplayFormat.FullyQualifiedFormat
             );
             method = GetMethodName(inv.ArgumentList.Arguments[1]);

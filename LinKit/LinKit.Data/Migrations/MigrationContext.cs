@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Threading;
@@ -18,6 +19,8 @@ namespace LinKit.Data.Migrations;
 public sealed class MigrationContext : IMigrationContext
 {
     private readonly ISqlDialect _sqlDialect;
+    private readonly ConcurrentDictionary<(Type Entity, string? Tenant), object> _repositories = new();
+    private string? _currentTenant;
 
     /// <inheritdoc/>
     public DbConnection Connection { get; }
@@ -176,9 +179,63 @@ public sealed class MigrationContext : IMigrationContext
 
     /// <inheritdoc/>
     public IRepository<TEntity, TId> GetRepository<TEntity, TId>()
+        where TEntity : class => GetRepository<TEntity, TId>(_currentTenant);
+
+    /// <inheritdoc/>
+    public IRepository<TEntity, TId> GetRepository<TEntity, TId>(string? tenantId)
+        where TEntity : class => Services.GetRequiredService<IRepository<TEntity, TId>>();
+
+    /// <inheritdoc/>
+    public Repository<TEntity, TId> GetMigrationRepository<TEntity, TId>(string? tenantId = null)
         where TEntity : class
     {
-        return Services.GetRequiredService<IRepository<TEntity, TId>>();
+        string? effectiveTenant = tenantId ?? _currentTenant;
+        if (_repositories.TryGetValue((typeof(TEntity), effectiveTenant), out object? cached))
+            return (Repository<TEntity, TId>)cached;
+
+        EntityMap<TEntity, TId> map =
+            Services.GetService<EntityMap<TEntity, TId>>()
+            ?? throw new InvalidOperationException(
+                $"No entity map is registered for '{typeof(TEntity).FullName}'. Reference the assembly that declares the "
+                    + "entity so LinKit.Data.Generator can emit its EntityMap."
+            );
+
+        // The session borrows the migration connection/transaction and never opens or disposes them, so a code-first
+        // seed joins the migration transaction instead of silently writing on a second connection.
+        var session = new DataSession(
+            Connection,
+            Transaction,
+            new SqlDialect(ToDatabaseKind(Dialect)),
+            effectiveTenant
+        );
+        var repository = new Repository<TEntity, TId>(session, map);
+        _repositories[(typeof(TEntity), effectiveTenant)] = repository;
+        return repository;
+    }
+
+    /// <inheritdoc/>
+    public IDisposable UseTenant(string tenantId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        string? previous = _currentTenant;
+        _currentTenant = tenantId;
+        return new TenantScope(this, previous);
+    }
+
+    private static DatabaseKind ToDatabaseKind(DatabaseDialect dialect) =>
+        dialect switch
+        {
+            DatabaseDialect.Sqlite => DatabaseKind.Sqlite,
+            DatabaseDialect.PostgreSql => DatabaseKind.PostgreSql,
+            DatabaseDialect.SqlServer => DatabaseKind.SqlServer,
+            DatabaseDialect.MySql => DatabaseKind.MySql,
+            DatabaseDialect.Oracle => DatabaseKind.Oracle,
+            _ => throw new NotSupportedException($"Unsupported migration dialect '{dialect}'."),
+        };
+
+    private sealed class TenantScope(MigrationContext context, string? previous) : IDisposable
+    {
+        public void Dispose() => context._currentTenant = previous;
     }
 
     /// <inheritdoc/>

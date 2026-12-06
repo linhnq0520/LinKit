@@ -95,3 +95,10 @@ host.Run();
 ## License
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
+
+## Reliability hardening
+
+- A commit failure after a successful handler is logged and never counted as a handler failure: the record is not seeked nor dead-lettered, and the broker redelivers it to the new partition owner.
+- A fatal `ConsumeException` (authentication, unknown topic, transport) stops the loop instead of retrying once per second forever.
+- The consumer loop runs on a dedicated `LongRunning` task instead of occupying a thread-pool thread for its lifetime.
+- `MaxPollIntervalMs`, `SessionTimeoutMs` and `ProcessingRetryDelay` are now configurable.

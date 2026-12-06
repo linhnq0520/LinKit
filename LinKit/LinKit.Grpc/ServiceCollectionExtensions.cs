@@ -16,15 +16,26 @@ public static class ServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddLinKitGrpc(
         this IServiceCollection services,
-        string baseAddress
+        string baseAddress,
+        Action<LinKitGrpcOptions>? configure = null
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseAddress);
 
+        var options = new LinKitGrpcOptions();
+        configure?.Invoke(options);
+        options.Validate();
+
+        services.TryAddSingleton(options);
         services.TryAddSingleton<IGrpcInterceptorProvider, DefaultGrpcInterceptorProvider>();
         services.TryAddSingleton<IMetadataProvider, DefaultMetadataProvider>();
         services.TryAddSingleton<IGrpcClientFactory, DefaultGrpcClientFactory>();
-        services.AddSingleton<IGrpcChannelProvider>(new DefaultGrpcChannelProvider(baseAddress));
+        // Registered through a factory so the container tracks and disposes it. A singleton *instance* is never
+        // disposed by the built-in container, which would leak the channel provider's SocketsHttpHandler pools.
+        services.AddSingleton<IGrpcChannelProvider>(_ => new DefaultGrpcChannelProvider(
+            baseAddress,
+            options
+        ));
 
         return services;
     }
@@ -35,11 +46,17 @@ public static class ServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddGrpcChannel(
         this IServiceCollection services,
-        string baseAddress
+        string baseAddress,
+        Action<LinKitGrpcOptions>? configure = null
     )
     {
-        services.AddSingleton<IGrpcChannelProvider>(sp => new DefaultGrpcChannelProvider(
-            baseAddress
+        var options = new LinKitGrpcOptions();
+        configure?.Invoke(options);
+        options.Validate();
+
+        services.AddSingleton<IGrpcChannelProvider>(_ => new DefaultGrpcChannelProvider(
+            baseAddress,
+            options
         ));
 
         return services;

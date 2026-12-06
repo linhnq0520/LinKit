@@ -4,6 +4,7 @@ using LinKit.Core;
 using LinKit.Core.Cqrs;
 using LinKit.Core.Messaging;
 using LinKit.Data;
+using LinKit.Json;
 using LinKit.Outbox;
 using LinKit.Outbox.Data;
 using LinKit.Resilience;
@@ -215,6 +216,28 @@ await using (var scope = dataProvider.CreateAsyncScope())
 var bytes = LinKitMessageJson.SerializeToUtf8Bytes(new SmokeMessage("o-1", 3));
 var back = LinKitMessageJson.Deserialize<SmokeMessage>(bytes);
 Check(back is { OrderId: "o-1", Quantity: 3 }, "message json round trip");
+
+// 6. LinKit.Json path navigation (reflection free)
+using (var document = System.Text.Json.JsonDocument.Parse("""{"a":{"b":42}}"""))
+{
+    Check(document.RootElement.GetValueByPath<int>("$.a.b") == 42, "json path");
+}
+
+// 7. LinKit.Tenancy ambient scope
+var tenantAccessor = new LinKit.Tenancy.TenantAccessor();
+using (tenantAccessor.BeginScope("aot-tenant"))
+{
+    Check(tenantAccessor.Require().TenantId == "aot-tenant", "tenant scope");
+}
+
+// 8. LinKit.Sagas in-memory repository
+var sagaRepository = new LinKit.Sagas.InMemorySagaRepository<LinKit.Sagas.SagaData>();
+var saga = new LinKit.Sagas.SagaData { CurrentState = "Started" };
+await sagaRepository.SaveAsync(saga);
+Check(
+    (await sagaRepository.FindByCorrelationIdAsync(saga.CorrelationId))?.CurrentState == "Started",
+    "saga repository"
+);
 
 Console.WriteLine("AOT smoke OK");
 return 0;

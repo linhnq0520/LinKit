@@ -603,6 +603,9 @@ internal sealed class SqlWriter(SqlDialect dialect, string? tenantId)
             throw new NotSupportedException("Query exceeds the provider parameter limit.");
         var name = Dialect.Parameter(Arguments.Count);
         Arguments.Add(new(value, column));
+        // PostgreSQL JSON columns are created as jsonb; a text parameter is not implicitly cast by the provider.
+        if (Dialect.Kind == DatabaseKind.PostgreSql && column is { Json: true })
+            return $"{name}::jsonb";
         return
             Dialect.Kind == DatabaseKind.Sqlite
             && (value is decimal || column?.Type == System.Data.DbType.Decimal)

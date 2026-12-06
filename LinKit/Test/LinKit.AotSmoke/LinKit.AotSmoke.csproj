@@ -23,6 +23,9 @@
     <ProjectReference Include="..\..\LinKit.Outbox\LinKit.Outbox.csproj" />
     <ProjectReference Include="..\..\LinKit.Outbox.Data\LinKit.Outbox.Data.csproj" />
     <ProjectReference Include="..\..\LinKit.Data\LinKit.Data.csproj" />
+    <ProjectReference Include="..\..\LinKit.Json\src\LinKit.Json\LinKit.Json.csproj" />
+    <ProjectReference Include="..\..\LinKit.Tenancy\LinKit.Tenancy.csproj" />
+    <ProjectReference Include="..\..\LinKit.Sagas\LinKit.Sagas.csproj" />
     <!-- Analyzers do not flow through ProjectReference, so the generators are declared explicitly. -->
     <ProjectReference
       Include="..\..\LinKit.Generator\LinKit.Generator.csproj"

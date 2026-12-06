@@ -31,7 +31,8 @@ public sealed class OutboxPublisherServiceTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var publisher = new OutboxPublisherService(
             provider,
-            NullLogger<OutboxPublisherService>.Instance);
+            NullLogger<OutboxPublisherService>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new OutboxOptions()));
 
         try
         {
@@ -129,7 +130,9 @@ public sealed class OutboxPublisherServiceTests
         var publisher = new OutboxPublisherService(
             provider,
             NullLogger<OutboxPublisherService>.Instance,
-            new OutboxOptions { BatchSize = 1, PollInterval = TimeSpan.FromMinutes(10) });
+            Microsoft.Extensions.Options.Options.Create(
+                new OutboxOptions { BatchSize = 1, PollInterval = TimeSpan.FromMinutes(10) }
+            ));
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try

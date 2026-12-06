@@ -176,7 +176,7 @@ public static class TenantPropagation
     {
         ArgumentNullException.ThrowIfNull(headers);
 
-        if (string.IsNullOrEmpty(tenantId))
+        if (string.IsNullOrWhiteSpace(tenantId) || !IsValidTenantId(tenantId))
         {
             headers.Remove(TenantMessageHeader);
             return;
@@ -198,7 +198,42 @@ public static class TenantPropagation
     {
         ArgumentNullException.ThrowIfNull(headers);
 
-        return headers.TryGetValue(TenantMessageHeader, out var val) ? val?.ToString() : null;
+        if (!headers.TryGetValue(TenantMessageHeader, out var value) || value is null)
+            return null;
+
+        // Only a string is a tenant id. A byte[] or other object would otherwise turn into a type name such as
+        // "System.Byte[]" and be written to tenant columns as if it were a real tenant.
+        if (value is not string tenantId)
+            return null;
+
+        tenantId = tenantId.Trim();
+        return IsValidTenantId(tenantId) ? tenantId : null;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="tenantId"/> is a plausible tenant identifier: 1-128
+    /// characters from <c>[A-Za-z0-9._:-]</c>. Rejecting control characters and whitespace keeps a malicious header
+    /// from reaching column values, logs or downstream headers.
+    /// </summary>
+    /// <param name="tenantId">Candidate tenant identifier.</param>
+    /// <returns><see langword="true"/> when the value is acceptable.</returns>
+    public static bool IsValidTenantId(string? tenantId)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId) || tenantId.Length > 128)
+            return false;
+
+        foreach (char c in tenantId)
+        {
+            bool allowed =
+                (c is >= 'a' and <= 'z')
+                || (c is >= 'A' and <= 'Z')
+                || (c is >= '0' and <= '9')
+                || c is '.' or '_' or '-' or ':';
+            if (!allowed)
+                return false;
+        }
+
+        return true;
     }
 }
 
@@ -222,9 +257,10 @@ public sealed class TenantConsumeInterceptor(ITenantAccessor accessor) : IMessag
     {
         var tenantId = TenantPropagation.Extract(headers);
 
-        // A message published without a tenant must not inherit the tenant of the previous message on this loop,
-        // so an empty context is established deliberately rather than leaving the previous scope in place.
-        return accessor.BeginScope(new TenantContext { TenantId = tenantId ?? string.Empty });
+        // A message published without a tenant must not inherit the tenant of the previous message on this loop.
+        // Returning no scope leaves the ambient tenant null, so Require() fails loudly instead of handing out an
+        // empty tenant that would silently write unpartitioned rows.
+        return tenantId is null ? null : accessor.BeginScope(tenantId);
     }
 }
 

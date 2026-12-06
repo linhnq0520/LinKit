@@ -79,6 +79,23 @@ public abstract class Table<TEntity>
     /// <summary>Default projection that selects every mapped column.</summary>
     public abstract Projection<TEntity> Projection { get; }
 
+    private SelectPlan? _rootPlan;
+
+    /// <summary>
+    /// Immutable root plan shared by every query started from this table accessor. Building it once removes a column
+    /// map, a projection array and several record allocations from each <c>Query()</c>/<c>FindAsync</c> call.
+    /// </summary>
+    internal SelectPlan RootPlan =>
+        _rootPlan ??= new SelectPlan(
+            new TableSource(Model, Alias),
+            Projection.Columns.Select(column => column.Node).ToArray(),
+            Array.Empty<JoinPlan>(),
+            null,
+            Array.Empty<Ordering>(),
+            Array.Empty<SqlNode>(),
+            null
+        );
+
     /// <summary>Creates a table accessor for the given model and alias.</summary>
     /// <param name="model">Physical table layout.</param>
     /// <param name="alias">Alias used in the generated SQL; must not be blank.</param>
@@ -111,19 +128,7 @@ public sealed class Query<TResult>
 
     internal static Query<TEntity> From<TEntity>(DataSession session, Table<TEntity> table)
         where TEntity : class =>
-        new(
-            session,
-            new(
-                new(table.Model, table.Alias),
-                table.Projection.Columns.Select(column => column.Node).ToArray(),
-                [],
-                null,
-                [],
-                [],
-                null
-            ),
-            table.Projection.Read
-        );
+        new(session, table.RootPlan, table.Projection.Read);
 
     private Query<TResult> With(SelectPlan plan) => new(_session, plan, _read);
 

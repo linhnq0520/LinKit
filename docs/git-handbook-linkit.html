@@ -1,0 +1,1111 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Git &amp; GitHub Actions Handbook — Thực chiến trên dự án LinKit</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-elev: #12192d;
+      --bg-card: #161f38;
+      --bg-code: #0a0f1d;
+      --border: #263354;
+      --text: #e6edf7;
+      --text-muted: #98a8c7;
+      --accent: #60a5fa;
+      --accent-2: #34d399;
+      --accent-3: #f59e0b;
+      --danger: #f87171;
+      --purple: #a78bfa;
+      --shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+      --radius: 12px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-code: #0f172a;
+      --border: #dbe3f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --accent: #2563eb;
+      --accent-2: #059669;
+      --accent-3: #d97706;
+      --danger: #dc2626;
+      --purple: #7c3aed;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 280px;
+      flex-shrink: 0;
+      background: var(--bg-elev);
+      border-right: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      padding: 24px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-title {
+      font-weight: 800;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+    }
+    .brand-sub {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+    .theme-btn {
+      background: var(--bg-card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    .theme-btn:hover { border-color: var(--accent); }
+
+    .nav-group-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin: 8px 0 4px 10px;
+      font-weight: 700;
+    }
+
+    .nav a {
+      display: block;
+      padding: 8px 10px;
+      border-radius: 8px;
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 0.9rem;
+      transition: all 0.15s ease;
+      margin-bottom: 2px;
+    }
+    .nav a:hover, .nav a.active {
+      background: rgba(96, 165, 250, 0.14);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Main content */
+    .main {
+      flex: 1;
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 36px 40px 90px;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.18), rgba(16, 185, 129, 0.12));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 32px;
+      margin-bottom: 32px;
+      box-shadow: var(--shadow);
+    }
+    .hero-badge {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(96, 165, 250, 0.2);
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: 1.95rem;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 1rem;
+    }
+
+    .meta-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .pill {
+      font-size: 0.8rem;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    section {
+      margin-bottom: 48px;
+      scroll-margin-top: 24px;
+    }
+    h2 {
+      font-size: 1.45rem;
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h3 {
+      font-size: 1.1rem;
+      margin: 22px 0 8px;
+      color: var(--accent);
+    }
+    p { margin: 0 0 12px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+      margin: 16px 0;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin: 16px 0;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+    }
+    .card h4 {
+      margin: 0 0 8px;
+      font-size: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card p, .card li {
+      font-size: 0.92rem;
+      color: var(--text-muted);
+    }
+    .card ul { margin: 8px 0 0; padding-left: 18px; }
+
+    .callout {
+      border-left: 4px solid var(--accent);
+      background: rgba(96, 165, 250, 0.08);
+      padding: 14px 18px;
+      border-radius: 0 var(--radius) var(--radius) 0;
+      margin: 16px 0;
+      font-size: 0.94rem;
+    }
+    .callout.warn {
+      border-left-color: var(--accent-3);
+      background: rgba(245, 158, 11, 0.1);
+    }
+    .callout.success {
+      border-left-color: var(--accent-2);
+      background: rgba(52, 211, 153, 0.1);
+    }
+    .callout.danger {
+      border-left-color: var(--danger);
+      background: rgba(248, 113, 113, 0.1);
+    }
+    .callout strong { color: var(--text); }
+
+    /* Code blocks */
+    .code-wrap {
+      position: relative;
+      margin: 12px 0 18px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+    }
+    .code-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 0.76rem;
+      color: #94a3b8;
+      font-family: var(--font-mono);
+    }
+    .copy-btn {
+      background: rgba(96, 165, 250, 0.15);
+      color: #93c5fd;
+      border: 1px solid rgba(96, 165, 250, 0.3);
+      border-radius: 6px;
+      padding: 3px 9px;
+      font-size: 0.74rem;
+      cursor: pointer;
+      font-family: var(--font-sans);
+      font-weight: 600;
+    }
+    .copy-btn:hover { background: rgba(96, 165, 250, 0.28); }
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      line-height: 1.55;
+      color: #e2e8f0;
+    }
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+      background: rgba(148, 163, 184, 0.16);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    pre code { background: none; padding: 0; font-size: inherit; }
+
+    /* Diagrams */
+    .diagram-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      margin: 16px 0;
+      overflow-x: auto;
+    }
+    .flow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 640px;
+    }
+    .flow-node {
+      flex: 1;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+    }
+    .flow-node.stage { border-top-color: var(--accent-3); }
+    .flow-node.local { border-top-color: var(--accent-2); }
+    .flow-node.remote { border-top-color: var(--purple); }
+    .flow-node strong { display: block; font-size: 0.92rem; margin-bottom: 4px; }
+    .flow-node span { font-size: 0.78rem; color: var(--text-muted); }
+    .flow-arrow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--accent);
+      white-space: nowrap;
+    }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0 20px;
+      font-size: 0.9rem;
+      background: var(--bg-card);
+      border-radius: var(--radius);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    th, td {
+      padding: 11px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: rgba(96, 165, 250, 0.1);
+      font-weight: 700;
+      font-size: 0.84rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    /* Interactive tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .tab-btn {
+      background: var(--bg-card);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.86rem;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Checklist */
+    .checklist {
+      list-style: none;
+      padding: 0;
+      margin: 14px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .checklist li {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .checklist input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      margin-top: 3px;
+      accent-color: var(--accent-2);
+      cursor: pointer;
+    }
+    .checklist li.checked {
+      opacity: 0.65;
+      border-color: var(--accent-2);
+    }
+    .checklist li.checked .chk-title {
+      text-decoration: line-through;
+    }
+
+    /* Search box */
+    .search-input {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 0.94rem;
+      margin-bottom: 14px;
+    }
+    .search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .tag-chip {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-weight: 700;
+    }
+    .chip-blue { background: rgba(96, 165, 250, 0.18); color: var(--accent); }
+    .chip-green { background: rgba(52, 211, 153, 0.18); color: var(--accent-2); }
+    .chip-amber { background: rgba(245, 158, 11, 0.18); color: var(--accent-3); }
+    .chip-red { background: rgba(248, 113, 113, 0.18); color: var(--danger); }
+    .chip-purple { background: rgba(167, 139, 250, 0.18); color: var(--purple); }
+
+    @media (max-width: 900px) {
+      body { flex-direction: column; }
+      .sidebar {
+        width: 100%;
+        height: auto;
+        position: static;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .main { padding: 24px 18px 60px; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div>
+        <div class="brand-title">Git Handbook</div>
+        <div class="brand-sub">Thực chiến trên LinKit</div>
+      </div>
+      <button class="theme-btn" id="themeToggle" title="Đổi giao diện Sáng/Tối">☀️ Sáng</button>
+    </div>
+
+    <nav class="nav" id="toc">
+      <div class="nav-group-label">Nền tảng cốt lõi</div>
+      <a href="#mental-model">1. Mô hình 4 vùng của Git</a>
+      <a href="#daily-commands">2. Các lệnh dùng hằng ngày</a>
+      <a href="#gitignore">3. .gitignore &amp; dọn file tạm</a>
+
+      <div class="nav-group-label">Nhánh &amp; Cộng tác</div>
+      <a href="#branching">4. Branch, PR &amp; Dependabot</a>
+      <a href="#commits">5. Chuẩn Conventional Commits</a>
+
+      <div class="nav-group-label">Phát hành thư viện</div>
+      <a href="#git-tags">6. Git Tag là gì &amp; Tại sao bắt buộc?</a>
+      <a href="#github-actions">7. GitHub Actions trong LinKit</a>
+      <a href="#release-playbook">8. Playbook Release LinKit</a>
+
+      <div class="nav-group-label">Xử lý sự cố &amp; Tra cứu</div>
+      <a href="#undo-rescue">9. Cứu nguy: Undo, Stash, Reset</a>
+      <a href="#cheatsheet">10. Cheat Sheet tìm nhanh</a>
+    </nav>
+  </aside>
+
+  <main class="main">
+    <div class="hero">
+      <span class="hero-badge">LINH NGUYEN • LINKIT REPOSITORY GUIDE</span>
+      <h1>Hướng dẫn dùng Git thực chiến với thư viện LinKit</h1>
+      <p>
+        Tài liệu cô đọng giúp bạn hiểu bản chất <strong>Git</strong>, <strong>Git Tag</strong>,
+        <strong>Branch Workflow</strong> và <strong>GitHub Actions (CI/CD + NuGet OIDC)</strong>
+        bằng chính cấu trúc, commit thật và quy trình phát hành của dự án <code>linhnq0520/LinKit</code>.
+      </p>
+      <div class="meta-pills">
+        <span class="pill">Repo: linhnq0520/LinKit</span>
+        <span class="pill">Branch chính: main</span>
+        <span class="pill">Release gần nhất: v4.1.1</span>
+        <span class="pill">Workflows: ci.yml • publish.yml</span>
+      </div>
+    </div>
+
+    <!-- SECTION 1 -->
+    <section id="mental-model">
+      <h2>1. Mô hình 4 vùng của Git (Hiểu cái này là hiểu 80% Git)</h2>
+      <p>
+        Git không lưu "sự khác nhau giữa các file" như Word, mà lưu <strong>ảnh chụp (snapshot)</strong> toàn bộ dự án
+        tại mỗi thời điểm commit. Mọi lệnh Git bạn gõ thực chất chỉ là di chuyển dữ liệu giữa <strong>4 vùng</strong>:
+      </p>
+
+      <div class="diagram-box">
+        <div class="flow">
+          <div class="flow-node">
+            <strong>1. Working Tree</strong>
+            <span>Thư mục code trên ổ cứng<br/>(VD: đang sửa <code>JobRunner.cs</code>)</span>
+          </div>
+          <div class="flow-arrow">
+            <span>git add</span>
+            <span>──────▶</span>
+          </div>
+          <div class="flow-node stage">
+            <strong>2. Staging Area (Index)</strong>
+            <span>"Hộp chuẩn bị đóng gói"<br/>chọn file nào sẽ vào commit</span>
+          </div>
+          <div class="flow-arrow">
+            <span>git commit</span>
+            <span>──────▶</span>
+          </div>
+          <div class="flow-node local">
+            <strong>3. Local Repo (.git)</strong>
+            <span>Lịch sử commit trên máy bạn<br/>(VD: <code>c207482</code>, <code>4eb2200</code>)</span>
+          </div>
+          <div class="flow-arrow">
+            <span>git push</span>
+            <span>──────▶</span>
+          </div>
+          <div class="flow-node remote">
+            <strong>4. Remote (GitHub)</strong>
+            <span><code>origin/main</code> + Tags<br/>Nơi kích hoạt CI/CD</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout success">
+        <strong>Tại sao Git phải có thêm vùng Staging Area (vùng 2)?</strong><br/>
+        Giả sử bạn vừa sửa <code>CqrsGeneratorPart.cs</code> (fix bug CQRS) vừa sửa <code>ci.yml</code> (sửa CI).
+        Nhờ Staging Area, bạn có thể <code>git add LinKit/LinKit.Generator/Generators/CqrsGeneratorPart.cs</code> để tạo 1 commit riêng cho bug CQRS,
+        rồi mới <code>git add .github/workflows/ci.yml</code> tạo commit thứ 2 riêng cho CI. Lịch sử sạch sẽ, dễ rollback từng phần!
+      </div>
+    </section>
+
+    <!-- SECTION 2 -->
+    <section id="daily-commands">
+      <h2>2. Các lệnh Git dùng hằng ngày (Ví dụ trên LinKit)</h2>
+
+      <div class="code-wrap">
+        <div class="code-header"><span>PowerShell — Kiểm tra trạng thái &amp; xem thay đổi</span><button class="copy-btn">Copy</button></div>
+        <pre><code># 1. Xem file nào đang sửa, file nào đã stage, file nào mới (untracked)
+git status --short
+
+# 2. Xem chi tiết thay đổi CHƯA stage (Working Tree vs Staging)
+git diff
+
+# 3. Xem chi tiết thay đổi ĐÃ stage (Staging vs Commit gần nhất)
+git diff --cached
+
+# 4. Xem lịch sử 10 commit gần nhất gọn trên 1 dòng
+git log -n 10 --oneline --decorate</code></pre>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Ký hiệu <code>git status --short</code></th>
+            <th>Ý nghĩa thực tế</th>
+            <th>Ví dụ trong LinKit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="tag-chip chip-green">M </span> (cột 1)</td>
+            <td>File đã sửa và <strong>đã stage</strong> (sẵn sàng commit)</td>
+            <td><code>M  .github/workflows/ci.yml</code></td>
+          </tr>
+          <tr>
+            <td><span class="tag-chip chip-amber"> M</span> (cột 2)</td>
+            <td>File đã sửa nhưng <strong>chưa stage</strong></td>
+            <td><code> M LinKit.Core/BackgroundJobs/JobRunner.cs</code></td>
+          </tr>
+          <tr>
+            <td><span class="tag-chip chip-purple">MM</span></td>
+            <td>Đã stage 1 phần, sau đó sửa thêm (cần <code>git add</code> lại nếu muốn gộp)</td>
+            <td><code>MM LinKit.Generator/Generators/CqrsGeneratorPart.cs</code></td>
+          </tr>
+          <tr>
+            <td><span class="tag-chip chip-blue">A </span></td>
+            <td>File mới tạo và đã stage</td>
+            <td><code>A  LinKit.Engine.Monolith/LinKit.Engine.Monolith.csproj</code></td>
+          </tr>
+          <tr>
+            <td><span class="tag-chip chip-red">??</span></td>
+            <td>File mới chưa được Git theo dõi (untracked)</td>
+            <td><code>?? Test/LinKit.Messaging.Tests/SchedulerTests.cs</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- SECTION 3 -->
+    <section id="gitignore">
+      <h2>3. <code>.gitignore</code> &amp; Quản lý file tạm</h2>
+      <p>
+        Trong một dự án .NET có Source Generator và công cụ AI hỗ trợ như LinKit, luôn có những file <strong>chỉ phục vụ máy local</strong>
+        như <code>bin/</code>, <code>obj/</code>, <code>artifacts/</code>, <code>.tmp-agent/</code>, <code>.tmp-cov/</code>.
+        Nếu commit nhầm chúng lên GitHub, repo sẽ phình to và gây nhiễu diff.
+      </p>
+      <div class="code-wrap">
+        <div class="code-header"><span>.gitignore thực tế của LinKit</span><button class="copy-btn">Copy</button></div>
+        <pre><code># Build &amp; NuGet output
+[Bb]in/
+[Oo]bj/
+artifacts/
+*.nupkg
+*.snupkg
+
+# Thư mục tạm của agent / coverage probe / docsync
+.tmp-*/</code></pre>
+      </div>
+      <div class="callout warn">
+        <strong>Lưu ý quan trọng:</strong> <code>.gitignore</code> chỉ chặn file <strong>chưa từng được track</strong>.
+        Nếu bạn lỡ <code>git add</code> một thư mục tạm như <code>.tmp-cov/</code> trước khi thêm vào <code>.gitignore</code>,
+        hãy gỡ nó khỏi index (mà không xóa file trên ổ cứng) bằng:
+        <code>git rm -r --cached .tmp-cov</code> (hoặc <code>git reset HEAD -- .tmp-cov</code> nếu chưa commit).
+      </div>
+    </section>
+
+    <!-- SECTION 4 -->
+    <section id="branching">
+      <h2>4. Branch Workflow, Pull Request &amp; Dependabot</h2>
+      <p>
+        <strong>Branch (nhánh)</strong> trong Git cực kỳ nhẹ — nó chỉ là một con trỏ (41 byte) trỏ tới một commit cụ thể.
+        Dùng nhánh giúp bạn phát triển tính năng mới hoặc thử nghiệm refactor lớn mà <strong>không làm hỏng nhánh <code>main</code></strong>.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h4>🌿 Quy ước đặt tên nhánh cho LinKit</h4>
+          <ul>
+            <li><code>main</code> — Nhánh chính, luôn build xanh và sẵn sàng release.</li>
+            <li><code>feat/cqrs-incremental-cache</code> — Tính năng mới hoặc tối ưu lớn.</li>
+            <li><code>fix/job-runner-shutdown</code> — Sửa bug cụ thể.</li>
+            <li><code>docs/sync-quoclinh-web</code> — Cập nhật README/tài liệu.</li>
+            <li><code>ci/nuget-oidc-publish</code> — Chỉnh sửa GitHub Actions.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>🤖 Các nhánh <code>dependabot/*</code> trong repo bạn</h4>
+          <p>
+            Repo LinKit đang bật Dependabot, nên bạn thấy các nhánh như <code>dependabot/nuget/...</code>
+            hoặc <code>dependabot/github_actions/actions/upload-artifact-7</code>.
+          </p>
+          <ul>
+            <li>Dependabot tự mở <strong>Pull Request (PR)</strong>, kích hoạt <code>ci.yml</code> chạy thử.</li>
+            <li>Nếu CI xanh và không breaking (như bump minor/patch), bạn bấm <strong>Squash and merge</strong> trên GitHub.</li>
+            <li>Nếu major bump (VD: .NET 11 preview packages), cứ giữ mở hoặc close cho đến khi bạn muốn nâng cấp.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="code-wrap">
+        <div class="code-header"><span>PowerShell — Vòng đời 1 Feature Branch chuẩn</span><button class="copy-btn">Copy</button></div>
+        <pre><code># 1. Đảm bảo đang đứng ở main mới nhất
+git checkout main
+git pull origin main
+
+# 2. Tạo nhánh mới và chuyển sang ngay (Git hiện đại dùng git switch -c)
+git switch -c feat/cqrs-incremental-cache
+
+# 3. Code, test, commit trên nhánh mới
+git add LinKit/LinKit.Generator/Generators/CqrsGeneratorPart.cs
+git commit -m "perf(generator): use value-equatable models for CQRS incremental caching"
+
+# 4. Push nhánh lên GitHub (tạo Pull Request để CI kiểm tra)
+git push -u origin feat/cqrs-incremental-cache
+
+# 5. Sau khi PR đã merge vào main trên GitHub -> quay lại main &amp; dọn nhánh cũ
+git switch main
+git pull origin main
+git branch -d feat/cqrs-incremental-cache</code></pre>
+      </div>
+
+      <h3>Merge vs Squash vs Rebase — Khi nào chọn cái nào?</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Chiến lược</th>
+            <th>Kết quả trên <code>main</code></th>
+            <th>Khuyên dùng cho LinKit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Squash and Merge</strong></td>
+            <td>Gộp toàn bộ commit lặt vặt trên PR (<code>wip</code>, <code>fix typo</code>) thành <strong>1 commit sạch duy nhất</strong> trên <code>main</code>.</td>
+            <td><span class="tag-chip chip-green">Khuyên dùng nhất</span> cho mọi PR tính năng/bugfix.</td>
+          </tr>
+          <tr>
+            <td><strong>Merge Commit</strong></td>
+            <td>Giữ nguyên mọi commit nhánh phụ + tạo thêm 1 commit giao nhau.</td>
+            <td>Dùng khi muốn giữ lịch sử chi tiết từng bước của 1 PR lớn.</td>
+          </tr>
+          <tr>
+            <td><strong>Rebase</strong></td>
+            <td>Viết lại các commit nhánh phụ nối thẳng vào đầu <code>main</code> (lịch sử thẳng tắp).</td>
+            <td>Tốt để cập nhật nhánh local (<code>git pull --rebase</code>), <strong>không</strong> rebase nhánh đã push chung cho nhiều người.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- SECTION 5 -->
+    <section id="commits">
+      <h2>5. Chuẩn Conventional Commits (Viết commit để máy cũng hiểu)</h2>
+      <p>
+        Nhìn lại lịch sử thật của LinKit: commit <code>c207482 chore(release): prepare LinKit.Core and LinKit.Engine bundles v4.1.1</code>
+        và <code>4eb2200 ci: fix coverage summary filename and switch publish to NuGet OIDC</code> dễ đọc hơn rất nhiều so với
+        <code>a7e1f60 enhance logic</code>.
+      </p>
+      <div class="grid-3">
+        <div class="card">
+          <h4><span class="tag-chip chip-green">feat:</span></h4>
+          <p>Thêm tính năng mới (tương ứng tăng <strong>Minor</strong>: <code>4.1.x → 4.2.0</code>).</p>
+        </div>
+        <div class="card">
+          <h4><span class="tag-chip chip-red">fix:</span></h4>
+          <p>Sửa bug (tương ứng tăng <strong>Patch</strong>: <code>4.1.0 → 4.1.1</code>).</p>
+        </div>
+        <div class="card">
+          <h4><span class="tag-chip chip-amber">feat!: / BREAKING</span></h4>
+          <p>Thay đổi phá vỡ tương thích API (tăng <strong>Major</strong>: <code>3.x → 4.0.0</code>).</p>
+        </div>
+        <div class="card">
+          <h4><span class="tag-chip chip-blue">ci: / chore:</span></h4>
+          <p>Chỉnh workflow CI/CD, cập nhật version, dọn dẹp cấu hình.</p>
+        </div>
+        <div class="card">
+          <h4><span class="tag-chip chip-purple">refactor: / perf:</span></h4>
+          <p>Cải thiện cấu trúc code hoặc hiệu năng mà không đổi hành vi API.</p>
+        </div>
+        <div class="card">
+          <h4><span class="tag-chip chip-blue">docs: / test:</span></h4>
+          <p>Cập nhật README, XML doc hoặc bổ sung unit test.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6 -->
+    <section id="git-tags">
+      <h2>6. Git Tag là gì? Tại sao dự án thư viện BẮT BUỘC cần Git Tag?</h2>
+      <p>
+        Nếu <strong>Branch</strong> là một con trỏ <em>di chuyển theo thời gian</em> mỗi khi bạn commit thêm, thì
+        <strong>Git Tag</strong> là một <strong>dấu mốc cố định (đóng đinh)</strong> vào đúng 1 commit cụ thể — ví dụ <code>v4.1.1</code>
+        trỏ vĩnh viễn vào commit phát hành bản LinKit 4.1.1.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h4>🎯 4 lý do sống còn khiến LinKit cần Git Tag</h4>
+          <ul>
+            <li><strong>1. Cò súng (Trigger) cho <code>publish.yml</code></strong>: Workflow publish của bạn chỉ chạy khi có tag khớp <code>v*.*.*</code>. Push commit thường lên <code>main</code> chỉ chạy CI test, <strong>không</strong> đẩy nhầm lên NuGet.</li>
+            <li><strong>2. Đồng bộ 1-1 với phiên bản NuGet</strong>: Tag <code>v4.1.1</code> được CI đối chiếu trực tiếp với <code>&lt;Version&gt;4.1.1&lt;/Version&gt;</code> trong <code>LinKit.Core.csproj</code> và 2 gói <code>LinKit.Engine.*</code>. Lệch version → CI chặn ngay!</li>
+            <li><strong>3. Tự động tạo GitHub Release &amp; Release Notes</strong>: GitHub lấy khoảng commit giữa <code>v4.1.0..v4.1.1</code> để tự viết release notes và đính kèm file <code>.nupkg</code>.</li>
+            <li><strong>4. Hỗ trợ SourceLink khi debug</strong>: Khi người dùng cài <code>LinKit.Core 4.1.1</code> từ NuGet và bấm F11 trong Visual Studio, SourceLink dùng commit hash của bản <code>v4.1.1</code> để tải đúng dòng code C# tương ứng.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>🏷️ 2 loại Git Tag (Nên dùng loại nào?)</h4>
+          <ul>
+            <li>
+              <strong>Lightweight Tag</strong>: <code>git tag v4.1.1</code><br/>
+              Chỉ là một nhãn trỏ thẳng vào commit. Nhanh, gọn, đủ để trigger GitHub Actions.
+            </li>
+            <li style="margin-top:10px">
+              <strong>Annotated Tag</strong> (Khuyên dùng cho Release):<br/>
+              <code>git tag -a v4.1.1 -m "Release v4.1.1: CQRS behavior &amp; BackgroundJobs fixes"</code><br/>
+              Lưu thêm người tạo tag, ngày giờ, ghi chú release (và có thể ký GPG).
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="code-wrap">
+        <div class="code-header"><span>PowerShell — Toàn bộ thao tác với Git Tag</span><button class="copy-btn">Copy</button></div>
+        <pre><code># Xem danh sách tag (mới nhất lên đầu)
+git tag -l --sort=-v:refname
+
+# Tạo annotated tag tại commit hiện tại
+git tag -a v4.1.2 -m "Release v4.1.2"
+
+# Push DUY NHẤT tag vừa tạo lên GitHub (lệnh git push bình thường KHÔNG tự push tag!)
+git push origin v4.1.2
+
+# Xem thông tin tag trỏ tới commit nào
+git show v4.1.1 --stat
+
+# --- XỬ LÝ KHI LỠ GẮN NHẦM TAG (chưa lên NuGet) ---
+# 1. Xóa tag ở máy local
+git tag -d v4.1.2
+# 2. Xóa tag trên GitHub remote
+git push origin :refs/tags/v4.1.2</code></pre>
+      </div>
+
+      <div class="callout danger">
+        <strong>Nguyên tắc vàng với Tag đã publish lên NuGet:</strong><br/>
+        Một khi <code>v4.1.1</code> đã đẩy thành công lên <code>nuget.org</code>, <strong>TUYỆT ĐỐI KHÔNG</strong> xóa và gắn lại tag <code>v4.1.1</code> sang commit khác!
+        NuGet không cho ghi đè version cũ — nếu có bug, hãy sửa code, nâng version lên <code>4.1.2</code> và gắn tag mới <code>v4.1.2</code>.
+      </div>
+    </section>
+
+    <!-- SECTION 7 -->
+    <section id="github-actions">
+      <h2>7. GitHub Actions trong LinKit hoạt động thế nào?</h2>
+      <p>
+        GitHub Actions là hệ thống máy chủ tự động của GitHub đọc các file YAML trong <code>.github/workflows/</code>.
+        Dự án LinKit hiện có <strong>2 workflow tách bạch vai trò</strong>:
+      </p>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tab-ci">1. CI (.github/workflows/ci.yml)</button>
+        <button class="tab-btn" data-tab="tab-publish">2. Publish (.github/workflows/publish.yml)</button>
+      </div>
+
+      <div class="tab-panel active" id="tab-ci">
+        <div class="card">
+          <h4>🛡️ Khi nào chạy? Mỗi khi <code>push</code> lên <code>main</code> hoặc mở <code>Pull Request</code></h4>
+          <p>Chạy song song 5–6 job để bảo vệ chất lượng thư viện trước khi phát hành:</p>
+          <ul>
+            <li><strong><code>build-test</code></strong>: Restore → Build Release với <code>-warnaserror</code> cho toàn bộ cảnh báo AOT/Trim (<code>IL2026</code>, <code>IL3050</code>...) → Chạy test trên <strong>cả 3 TFM</strong> (<code>net8.0</code>, <code>net9.0</code>, <code>net10.0</code>) → Chạy <strong>Coverage gate</strong> (bắt buộc <code>LineCoverage ≥ 44%</code>, hiện đạt ~51.8%) → Quét gói lỗ hổng bảo mật.</li>
+            <li><strong><code>database-integration</code></strong>: Khởi chạy Docker containers thật cho <strong>PostgreSQL 16</strong>, <strong>MySQL 8.4</strong>, <strong>SQL Server 2022</strong> để test SQL sinh ra bởi <code>LinKit.Data</code> và <code>LinKit.Outbox.Data</code>.</li>
+            <li><strong><code>native-aot</code></strong>: Publish và chạy thật ứng dụng <code>LinKit.AotSmoke</code> bằng Native AOT trên <code>linux-x64</code> để chứng minh cam kết AOT-safe.</li>
+            <li><strong><code>samples</code></strong>: Build độc lập <code>MonolithSample</code> và <code>MicroserviceSample</code>.</li>
+            <li><strong><code>pack</code></strong> (chỉ chạy sau khi <code>build-test</code> xanh): Pack tất cả 14 gói, kiểm tra mỗi gói có đủ <code>README.md</code>, XML docs, generator trong <code>analyzers/dotnet/cs/</code>, <code>buildTransitive/</code> và danh sách dependency của <code>LinKit.Engine.*</code>.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tab-publish">
+        <div class="card">
+          <h4>🚀 Khi nào chạy? Khi bạn push tag <code>v*.*.*</code> (VD: <code>v4.1.1</code>) hoặc bấm Run workflow thủ công</h4>
+          <ul>
+            <li><strong>Xác thực không cần mật khẩu tĩnh (NuGet Trusted Publishing / OIDC)</strong>:
+              Workflow chạy trong GitHub Environment <code>Production</code> với quyền <code>id-token: write</code>, gọi <code>NuGet/login@v1</code> kèm biến repo <code>vars.NUGET_USER</code> (<code>quoclinh</code>) để đổi OIDC token lấy API key tạm thời có hiệu lực vài phút.</li>
+            <li><strong>Kiểm tra an toàn trước khi đẩy</strong>:
+              <ul>
+                <li>Tag <code>v4.1.1</code> phải khớp đúng version của <code>LinKit.Core.4.1.1.nupkg</code>.</li>
+                <li><code>LinKit.Engine.Monolith</code> và <code>LinKit.Engine.Microservice</code> phải cùng version <code>4.1.1</code> với Core.</li>
+                <li>Kiểm tra từng gói trên <code>api.nuget.org</code>: không cho version lùi về cũ hơn; gói nào trùng version đã có thì tự động bỏ qua (<code>--skip-duplicate</code>).</li>
+              </ul>
+            </li>
+            <li><strong>Phát hành</strong>: Push toàn bộ <code>.nupkg</code> + <code>.snupkg</code> lên NuGet.org và dùng <code>softprops/action-gh-release@v2</code> (với quyền <code>contents: write</code>) để tạo GitHub Release.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 8 -->
+    <section id="release-playbook">
+      <h2>8. Playbook Release 1 phiên bản LinKit mới (Checklist tương tác)</h2>
+      <p>Mỗi lần muốn ra bản mới (ví dụ <code>v4.1.2</code>), chỉ cần tick lần lượt 6 bước dưới đây:</p>
+
+      <ul class="checklist" id="releaseChecklist">
+        <li>
+          <input type="checkbox" id="step1" />
+          <label for="step1">
+            <strong class="chk-title">1. Sửa code &amp; viết test trên nhánh riêng hoặc local</strong><br/>
+            <span style="color:var(--text-muted);font-size:0.88rem">Chạy <code>dotnet test LinKit/LinKit.sln -c Release</code> đảm bảo xanh cả <code>net8.0</code>, <code>net9.0</code>, <code>net10.0</code>.</span>
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="step2" />
+          <label for="step2">
+            <strong class="chk-title">2. Nâng <code>&lt;Version&gt;</code> &amp; <code>&lt;PackageReleaseNotes&gt;</code> trong <code>.csproj</code></strong><br/>
+            <span style="color:var(--text-muted);font-size:0.88rem">Nếu bump <code>LinKit.Core</code> (VD <code>4.1.2</code>), nhớ bump đồng bộ cả <code>LinKit.Engine.Monolith</code> và <code>LinKit.Engine.Microservice</code> lên <code>4.1.2</code>.</span>
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="step3" />
+          <label for="step3">
+            <strong class="chk-title">3. Cập nhật <code>CHANGELOG.md</code>, <code>README.md</code> &amp; docs <code>quoclinh-web</code> (EN/VI)</strong><br/>
+            <span style="color:var(--text-muted);font-size:0.88rem">Đồng bộ tài liệu theo quy ước trong <code>AGENTS.md</code>.</span>
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="step4" />
+          <label for="step4">
+            <strong class="chk-title">4. Kiểm tra <code>git status</code>, commit &amp; push lên <code>main</code></strong><br/>
+            <span style="color:var(--text-muted);font-size:0.88rem">Đảm bảo không lọt file tạm <code>.tmp-*/</code>. Chạy <code>git add -A &amp;&amp; git commit -m "chore(release): prepare v4.1.2" &amp;&amp; git push origin main</code>.</span>
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="step5" />
+          <label for="step5">
+            <strong class="chk-title">5. Đợi workflow <code>CI</code> trên <code>main</code> xanh hoàn toàn</strong><br/>
+            <span style="color:var(--text-muted);font-size:0.88rem">Kiểm tra <code>build-test</code>, <code>database-integration</code>, <code>native-aot</code>, <code>pack</code> đều xanh trên GitHub Actions.</span>
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="step6" />
+          <label for="step6">
+            <strong class="chk-title">6. Gắn tag và push tag để tự động phát hành lên NuGet.org</strong><br/>
+            <span style="color:var(--text-muted);font-size:0.88rem">Chạy <code>git tag -a v4.1.2 -m "Release v4.1.2"</code> rồi <code>git push origin v4.1.2</code>.</span>
+          </label>
+        </li>
+      </ul>
+    </section>
+
+    <!-- SECTION 9 -->
+    <section id="undo-rescue">
+      <h2>9. Bộ công cụ "Cứu nguy" khi thao tác nhầm</h2>
+      <p>Trong Git gần như không gì mất hẳn (miễn bạn đã từng commit). Dưới đây là 5 tình huống hay gặp nhất:</p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Tình huống gặp phải</th>
+            <th>Lệnh xử lý chuẩn</th>
+            <th>Ghi chú an toàn</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Sửa nhầm 1 file chưa stage, muốn trả về bản sạch</td>
+            <td><code>git restore LinKit.Core/Results/Result.cs</code></td>
+            <td>Mất thay đổi chưa lưu của riêng file đó.</td>
+          </tr>
+          <tr>
+            <td>Lỡ <code>git add</code> nhầm file vào Staging Area</td>
+            <td><code>git restore --staged &lt;file&gt;</code><br/>(hoặc <code>git reset HEAD -- &lt;file&gt;</code>)</td>
+            <td>An toàn 100%, giữ nguyên code trong file.</td>
+          </tr>
+          <tr>
+            <td>Vừa commit xong mới nhớ quên thêm 1 file hoặc sai message</td>
+            <td><code>git add LinKit/publish.md</code><br/><code>git commit --amend --no-edit</code></td>
+            <td>Chỉ dùng khi commit đó <strong>chưa push</strong> lên GitHub.</td>
+          </tr>
+          <tr>
+            <td>Đang code dở <code>JobRunner.cs</code> nhưng cần chuyển nhánh gấp</td>
+            <td><code>git stash push -m "wip job runner"</code><br/>(lấy lại: <code>git stash pop</code>)</td>
+            <td>Cất tạm thay đổi vào ngăn kéo, Working Tree sạch bóng.</td>
+          </tr>
+          <tr>
+            <td>Commit đã <strong>push lên <code>main</code></strong> bị lỗi, cần đảo ngược</td>
+            <td><code>git revert &lt;commit-hash&gt;</code></td>
+            <td>Tạo commit mới đảo ngược commit cũ — an toàn cho lịch sử chung.</td>
+          </tr>
+          <tr>
+            <td>Lỡ chạy <code>git reset --hard</code> mất commit ở local</td>
+            <td><code>git reflog</code> → tìm hash cũ → <code>git reset --hard &lt;hash&gt;</code></td>
+            <td><code>reflog</code> là "hộp đen máy bay" lưu mọi bước di chuyển của HEAD trong 30+ ngày.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <strong>Phân biệt nhanh <code>reset --soft</code> / <code>--mixed</code> / <code>--hard</code> (chỉ dùng cho commit chưa push):</strong><br/>
+        • <code>git reset --soft HEAD~1</code>: Hủy commit cuối, giữ nguyên toàn bộ thay đổi ở <strong>Staging Area</strong>.<br/>
+        • <code>git reset --mixed HEAD~1</code> (mặc định): Hủy commit cuối, đưa thay đổi về <strong>Working Tree</strong> (chưa stage).<br/>
+        • <code>git reset --hard HEAD~1</code>: Hủy commit cuối và <strong>xóa sạch</strong> thay đổi trên ổ cứng (cẩn thận!).
+      </div>
+    </section>
+
+    <!-- SECTION 10 -->
+    <section id="cheatsheet">
+      <h2>10. Cheat Sheet tra cứu nhanh</h2>
+      <input type="text" class="search-input" id="cmdSearch" placeholder="Gõ để lọc lệnh... (VD: tag, branch, undo, stash, diff, push, log, merge)" />
+
+      <table id="cheatTable">
+        <thead>
+          <tr>
+            <th style="width:36%">Lệnh</th>
+            <th>Tác dụng</th>
+            <th style="width:16%">Nhóm</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>git status --short</code></td><td>Xem nhanh trạng thái các file đã sửa / đã stage / file mới</td><td><span class="tag-chip chip-blue">daily</span></td></tr>
+          <tr><td><code>git diff</code> / <code>git diff --cached</code></td><td>Xem diff chưa stage / đã stage</td><td><span class="tag-chip chip-blue">daily diff</span></td></tr>
+          <tr><td><code>git add &lt;file&gt;</code> / <code>git add -A</code></td><td>Đưa file cụ thể hoặc toàn bộ thay đổi vào Staging Area</td><td><span class="tag-chip chip-blue">daily stage</span></td></tr>
+          <tr><td><code>git commit -m "feat: ..."</code></td><td>Tạo snapshot commit mới vào Local Repo</td><td><span class="tag-chip chip-green">daily commit</span></td></tr>
+          <tr><td><code>git commit --amend</code></td><td>Sửa commit gần nhất (chỉ khi chưa push)</td><td><span class="tag-chip chip-amber">undo commit</span></td></tr>
+          <tr><td><code>git pull --rebase origin main</code></td><td>Kéo code mới từ GitHub và nối commit local gọn gàng lên đầu</td><td><span class="tag-chip chip-purple">sync pull</span></td></tr>
+          <tr><td><code>git push origin main</code></td><td>Đẩy các commit local lên nhánh <code>main</code> trên GitHub</td><td><span class="tag-chip chip-purple">sync push</span></td></tr>
+          <tr><td><code>git switch -c feat/ten-nhanh</code></td><td>Tạo nhánh mới và chuyển sang nhánh đó</td><td><span class="tag-chip chip-green">branch</span></td></tr>
+          <tr><td><code>git branch -d ten-nhanh</code></td><td>Xóa nhánh local đã merge xong</td><td><span class="tag-chip chip-green">branch</span></td></tr>
+          <tr><td><code>git tag -a v4.1.2 -m "Release v4.1.2"</code></td><td>Tạo Annotated Tag đánh dấu bản phát hành</td><td><span class="tag-chip chip-amber">tag release</span></td></tr>
+          <tr><td><code>git push origin v4.1.2</code></td><td>Đẩy tag lên GitHub để kích hoạt <code>publish.yml</code></td><td><span class="tag-chip chip-amber">tag push</span></td></tr>
+          <tr><td><code>git tag -d v4.1.2</code></td><td>Xóa tag local (khi lỡ gắn nhầm trước khi release)</td><td><span class="tag-chip chip-red">tag undo</span></td></tr>
+          <tr><td><code>git push origin :refs/tags/v4.1.2</code></td><td>Xóa tag trên GitHub remote</td><td><span class="tag-chip chip-red">tag undo</span></td></tr>
+          <tr><td><code>git restore --staged &lt;file&gt;</code></td><td>Gỡ file khỏi Staging Area (giữ nguyên nội dung file)</td><td><span class="tag-chip chip-red">undo stage</span></td></tr>
+          <tr><td><code>git stash push -m "..."</code> / <code>git stash pop</code></td><td>Cất tạm / lấy lại thay đổi chưa commit</td><td><span class="tag-chip chip-amber">stash</span></td></tr>
+          <tr><td><code>git revert &lt;hash&gt;</code></td><td>Tạo commit mới đảo ngược 1 commit đã push lên <code>main</code></td><td><span class="tag-chip chip-red">undo safe</span></td></tr>
+          <tr><td><code>git reflog</code></td><td>Xem lịch sử mọi thao tác của HEAD để khôi phục commit bị mất</td><td><span class="tag-chip chip-red">rescue</span></td></tr>
+          <tr><td><code>git cherry-pick &lt;hash&gt;</code></td><td>Nhặt đúng 1 commit từ nhánh khác áp vào nhánh hiện tại</td><td><span class="tag-chip chip-purple">branch</span></td></tr>
+          <tr><td><code>git log --oneline --graph -n 15</code></td><td>Xem cây lịch sử commit trực quan</td><td><span class="tag-chip chip-blue">log</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script>
+    // Theme toggle
+    const themeBtn = document.getElementById('themeToggle');
+    const htmlEl = document.documentElement;
+    const savedTheme = localStorage.getItem('linkit-git-doc-theme');
+    if (savedTheme) htmlEl.setAttribute('data-theme', savedTheme);
+    function updateThemeBtn() {
+      const isDark = htmlEl.getAttribute('data-theme') === 'dark';
+      themeBtn.textContent = isDark ? '☀️ Sáng' : '🌙 Tối';
+    }
+    updateThemeBtn();
+    themeBtn.addEventListener('click', () => {
+      const next = htmlEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      htmlEl.setAttribute('data-theme', next);
+      localStorage.setItem('linkit-git-doc-theme', next);
+      updateThemeBtn();
+    });
+
+    // Copy buttons
+    document.querySelectorAll('.copy-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const code = btn.closest('.code-wrap').querySelector('pre code').innerText;
+        try {
+          await navigator.clipboard.writeText(code);
+          const old = btn.textContent;
+          btn.textContent = '✓ Đã copy';
+          setTimeout(() => (btn.textContent = old), 1500);
+        } catch {
+          btn.textContent = 'Lỗi copy';
+        }
+      });
+    });
+
+    // Tabs
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    // Interactive checklist with localStorage
+    const checklist = document.getElementById('releaseChecklist');
+    checklist.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+      const key = 'linkit-git-chk-' + cb.id;
+      if (localStorage.getItem(key) === '1') {
+        cb.checked = true;
+        cb.closest('li').classList.add('checked');
+      }
+      cb.addEventListener('change', () => {
+        cb.closest('li').classList.toggle('checked', cb.checked);
+        localStorage.setItem(key, cb.checked ? '1' : '0');
+      });
+    });
+
+    // Cheat sheet filter
+    const searchInput = document.getElementById('cmdSearch');
+    const rows = document.querySelectorAll('#cheatTable tbody tr');
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      rows.forEach(row => {
+        row.style.display = row.innerText.toLowerCase().includes(q) ? '' : 'none';
+      });
+    });
+
+    // Scrollspy for sidebar TOC
+    const navLinks = document.querySelectorAll('#toc a');
+    const sections = Array.from(navLinks).map(a => document.querySelector(a.getAttribute('href')));
+    const observer = new IntersectionObserver(
+      entries => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            navLinks.forEach(a => a.classList.remove('active'));
+            const active = document.querySelector(`#toc a[href="#${entry.target.id}"]`);
+            if (active) active.classList.add('active');
+          }
+        });
+      },
+      { rootMargin: '-20% 0px -70% 0px' }
+    );
+    sections.forEach(sec => sec && observer.observe(sec));
+  </script>
+</body>
+</html>

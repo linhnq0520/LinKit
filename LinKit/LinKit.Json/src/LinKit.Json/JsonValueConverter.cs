@@ -141,7 +141,7 @@ internal static class JsonValueConverter
             }
         }
 
-        using var document = JsonDocument.Parse(node.ToJsonString());
+        using var document = JsonNodeAdapter.ToDocument(node);
         var converted = TryConvert<T>(document.RootElement, out result);
 
         if (converted &&

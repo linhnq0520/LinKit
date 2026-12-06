@@ -196,3 +196,14 @@ Metadata is requested for each outgoing RPC. Do not put untrusted or secret valu
 ## License
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
+
+## Reliability hardening
+
+- `DefaultGrpcClientFactory` no longer caches channels. It re-reads the channel provider and rebuilds the invoker/client when the provider hands back a different (or recreated) channel, so LRU eviction cannot leave a disposed channel in use.
+- `IGrpcChannelProvider` is registered through a factory, so the container disposes its `SocketsHttpHandler` pools.
+- Header values are converted with invariant culture and support `Nullable<T>`, enums, GUIDs and date/time types.
+- `GrpcResultMapper` reads a `linkit-error-code` trailer when the server provides one.
+
+### Channel options
+
+- `AddLinKitGrpc(address, options => ...)` accepts `LinKitGrpcOptions` (`MaxChannels`, `ConfigureChannel`). Use `ConfigureChannel` to set a custom `HttpHandler`, message-size limits, keep-alive settings or a `ServiceConfig`.

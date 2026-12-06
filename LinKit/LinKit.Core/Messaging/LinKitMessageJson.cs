@@ -55,6 +55,10 @@ public static class LinKitMessageJson
         foreach (var r in resolvers)
             options.TypeInfoResolverChain.Add(r);
         AddReflectionFallbackIfAvailable(options);
+
+        // Freeze before publishing: a read-only instance keeps System.Text.Json's type-info cache and prevents a
+        // consumer from mutating options that other threads are already serializing with.
+        options.MakeReadOnly();
         return options;
     }
 
@@ -113,6 +117,22 @@ public static class LinKitMessageJson
     }
 
     /// <summary>
+    /// Serializes a message through an already resolved <see cref="JsonTypeInfo{T}"/>, which skips the runtime
+    /// <see cref="object.GetType"/> call and the resolver-chain walk on the hot publish path.
+    /// </summary>
+    /// <typeparam name="T">Message type.</typeparam>
+    /// <param name="message">Message to serialize.</param>
+    /// <param name="typeInfo">Source-generated metadata for <typeparamref name="T"/>.</param>
+    /// <returns>The UTF-8 encoded payload.</returns>
+    public static byte[] SerializeToUtf8Bytes<T>(T message, JsonTypeInfo<T> typeInfo)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        if (message is null)
+            throw new ArgumentNullException(nameof(message));
+        return JsonSerializer.SerializeToUtf8Bytes(message, typeInfo);
+    }
+
+    /// <summary>
     /// Deserializes a UTF-8 JSON payload into <typeparamref name="T"/>.
     /// </summary>
     /// <typeparam name="T">Type to materialise.</typeparam>
@@ -125,7 +145,14 @@ public static class LinKitMessageJson
     /// </exception>
     public static T? Deserialize<T>(ReadOnlySpan<byte> utf8Json)
     {
-        var info = (JsonTypeInfo<T>)_options.GetTypeInfo(typeof(T));
+        if (_options.GetTypeInfo(typeof(T)) is not JsonTypeInfo<T> info)
+        {
+            // object/interface payloads have no JsonTypeInfo<T> and used to surface as an InvalidCastException.
+            throw new NotSupportedException(
+                $"Type '{typeof(T).FullName}' has no JsonTypeInfo<T> metadata. Deserialize a concrete type or register a source-generated context for it."
+            );
+        }
+
         return JsonSerializer.Deserialize(utf8Json, info);
     }
 }

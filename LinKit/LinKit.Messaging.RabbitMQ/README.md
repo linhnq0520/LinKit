@@ -112,3 +112,10 @@ host.Run();
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
 
+
+## Reliability hardening
+
+- The consumer is supervised: a channel/connection shutdown cancels the wait and the channel is recreated with a bounded backoff, so a broker restart no longer silently stops consumption.
+- Retry and dead-letter publishes use publisher confirms plus `mandatory: true`; an unroutable message is returned and the original is requeued instead of being acked and lost.
+- Retries back off exponentially instead of being republished within milliseconds, and a handler cancelled by shutdown leaves the delivery unacked for redelivery.
+- `DispatchConcurrency`, `RequestedHeartbeat`, `UseTls` and `PublisherConfirmTimeout` are configurable.

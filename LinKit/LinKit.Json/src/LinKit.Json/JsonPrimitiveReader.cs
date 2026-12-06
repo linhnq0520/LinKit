@@ -47,7 +47,7 @@ internal static class JsonPrimitiveReader
             return ReadValue(element, path, expectedKind, read);
         }
 
-        using var document = JsonDocument.Parse(value.ToJsonString());
+        using var document = JsonNodeAdapter.ToDocument(value);
         return ReadValue(document.RootElement, path, expectedKind, read);
     }
 

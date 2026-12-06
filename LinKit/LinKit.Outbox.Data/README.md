@@ -191,3 +191,10 @@ The ADO.NET adapter itself has passed the repository AOT smoke scenario with SQL
 ## License
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
+
+## Reliability hardening
+
+- The outbox table gains a `LockOwner` column (added automatically to existing tables) used as a fencing token for status transitions.
+- `MarkProcessedAsync`/`MarkFailedAsync` include the owner in their `WHERE` clause and throw `OutboxLeaseLostException` when the lease moved.
+- SQL Server claims are ordered (`WITH pending AS (SELECT TOP (n) ... ORDER BY CreatedAtUtc)`), so the oldest messages are not starved.
+- `PurgeProcessedAsync` deletes processed rows in provider-sized batches.

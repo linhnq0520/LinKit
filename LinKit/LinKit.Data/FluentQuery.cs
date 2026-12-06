@@ -533,4 +533,433 @@ public sealed class JoinedQuery<TResult, TLeft, TRight>
     /// <param name="count">Maximum rows to return.</param>
     /// <returns>A new builder with the limit applied.</returns>
     public new JoinedQuery<TResult, TLeft, TRight> Take(int count) => Joined(Inner.Take(count));
+
+    /// <summary>Joins a third table with <c>INNER JOIN</c>.</summary>
+    /// <typeparam name="TEntity">Joined entity type.</typeparam>
+    /// <typeparam name="TTable">Strongly typed columns of the joined table.</typeparam>
+    /// <typeparam name="TOptional">Nullable columns shape of the joined table.</typeparam>
+    /// <param name="source">Repository that supplies the joined table.</param>
+    /// <param name="on">Builds the join predicate from all three tables.</param>
+    /// <returns>A builder whose lambdas receive the three tables.</returns>
+    /// <exception cref="InvalidOperationException">The joined repository belongs to a different session.</exception>
+    public JoinedQuery3<TResult, TLeft, TRight, TTable> InnerJoin<TEntity, TTable, TOptional>(
+        IQuerySource<TEntity, TTable, TOptional> source,
+        Func<TLeft, TRight, TTable, Predicate> on
+    )
+        where TEntity : class
+        where TTable : Table<TEntity>
+    {
+        EnsureSameSession(source.Session);
+        var table = source.CreateTable("join" + NextAlias);
+        return new(
+            Inner.Join(table, on(Columns.Left, Columns.Right, table)),
+            Columns.Left,
+            Columns.Right,
+            table,
+            NextAlias + 1
+        );
+    }
+
+    /// <summary>Joins a third table with <c>LEFT JOIN</c>, exposing nullable columns.</summary>
+    /// <typeparam name="TEntity">Joined entity type.</typeparam>
+    /// <typeparam name="TTable">Strongly typed columns of the joined table.</typeparam>
+    /// <typeparam name="TOptional">Nullable columns shape of the joined table.</typeparam>
+    /// <param name="source">Repository that supplies the joined table.</param>
+    /// <param name="on">Builds the join predicate from all three tables.</param>
+    /// <returns>A builder whose lambdas receive the three tables.</returns>
+    /// <exception cref="InvalidOperationException">The joined repository belongs to a different session.</exception>
+    public JoinedQuery3<TResult, TLeft, TRight, TOptional> LeftJoin<TEntity, TTable, TOptional>(
+        IQuerySource<TEntity, TTable, TOptional> source,
+        Func<TLeft, TRight, TTable, Predicate> on
+    )
+        where TEntity : class
+        where TTable : Table<TEntity>
+    {
+        EnsureSameSession(source.Session);
+        var alias = "join" + NextAlias;
+        var table = source.CreateTable(alias);
+        return new(
+            Inner.Join(table, on(Columns.Left, Columns.Right, table), JoinKind.Left),
+            Columns.Left,
+            Columns.Right,
+            source.CreateOptionalTable(alias),
+            NextAlias + 1
+        );
+    }
+
+    private void EnsureSameSession(DataSession session)
+    {
+        if (!ReferenceEquals(Inner.Session, session))
+            throw new InvalidOperationException(
+                "Joined repositories must belong to the same DataSession."
+            );
+    }
+}
+
+/// <summary>
+/// Query builder over three joined tables. It adds a third table to <see cref="JoinedQuery{TResult,TLeft,TRight}"/>
+/// and keeps the same predicate, grouping and projection style.
+/// </summary>
+/// <typeparam name="TResult">Row type the query currently returns.</typeparam>
+/// <typeparam name="TFirst">Columns of the originating table.</typeparam>
+/// <typeparam name="TSecond">Columns of the second table.</typeparam>
+/// <typeparam name="TThird">Columns of the third table.</typeparam>
+public sealed class JoinedQuery3<TResult, TFirst, TSecond, TThird>
+    : FluentQuery<TResult, (TFirst First, TSecond Second, TThird Third)>
+{
+    /// <summary>Creates a builder over an already joined query.</summary>
+    /// <param name="query">Query that already contains the joins.</param>
+    /// <param name="first">Columns of the originating table.</param>
+    /// <param name="second">Columns of the second table.</param>
+    /// <param name="third">Columns of the third table.</param>
+    /// <param name="nextAlias">First alias suffix that may be used for another join.</param>
+    public JoinedQuery3(
+        Query<TResult> query,
+        TFirst first,
+        TSecond second,
+        TThird third,
+        int nextAlias = 2
+    )
+        : base(query, (first, second, third), nextAlias) { }
+
+    private JoinedQuery3<TResult, TFirst, TSecond, TThird> Joined(Query<TResult> query) =>
+        new(query, Columns.First, Columns.Second, Columns.Third, NextAlias);
+
+    /// <summary>Filters the query with a predicate built from all three tables.</summary>
+    /// <param name="predicate">Builds the condition to apply.</param>
+    /// <returns>A new builder with the condition appended using <c>AND</c>.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> Where(
+        Func<TFirst, TSecond, TThird, Predicate> predicate
+    ) => Joined(Inner.Where(predicate(Columns.First, Columns.Second, Columns.Third)));
+
+    /// <summary>Applies a filter only when the condition is <see langword="true"/>.</summary>
+    /// <param name="condition">Whether to apply the filter.</param>
+    /// <param name="predicate">Builds the condition to apply.</param>
+    /// <returns>The filtered builder, or the same instance when the condition is false.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> WhereIf(
+        bool condition,
+        Func<TFirst, TSecond, TThird, Predicate> predicate
+    ) => condition ? Where(predicate) : this;
+
+    /// <summary>Adds the first <c>ORDER BY</c> term, ascending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> OrderBy(
+        Func<TFirst, TSecond, TThird, SqlExpression> column
+    ) => Joined(Inner.OrderBy(new Ordering(column(Columns.First, Columns.Second, Columns.Third), false)));
+
+    /// <summary>Adds the first <c>ORDER BY</c> term, descending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> OrderByDescending(
+        Func<TFirst, TSecond, TThird, SqlExpression> column
+    ) => Joined(Inner.OrderBy(new Ordering(column(Columns.First, Columns.Second, Columns.Third), true)));
+
+    /// <summary>Adds a subsequent <c>ORDER BY</c> term, ascending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> ThenBy(
+        Func<TFirst, TSecond, TThird, SqlExpression> column
+    ) => Joined(Inner.ThenBy(new Ordering(column(Columns.First, Columns.Second, Columns.Third), false)));
+
+    /// <summary>Adds a subsequent <c>ORDER BY</c> term, descending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> ThenByDescending(
+        Func<TFirst, TSecond, TThird, SqlExpression> column
+    ) => Joined(Inner.ThenBy(new Ordering(column(Columns.First, Columns.Second, Columns.Third), true)));
+
+    /// <summary>Groups by expressions taken from all three tables.</summary>
+    /// <param name="columns">Expressions to group by.</param>
+    /// <returns>A new grouped builder.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> GroupBy(
+        Func<TFirst, TSecond, TThird, SqlExpression[]> columns
+    ) => Joined(Inner.GroupBy(columns(Columns.First, Columns.Second, Columns.Third)));
+
+    /// <summary>Filters grouped rows, producing a <c>HAVING</c> clause.</summary>
+    /// <param name="predicate">Builds the condition to apply.</param>
+    /// <returns>A new builder with the condition appended using <c>AND</c>.</returns>
+    public JoinedQuery3<TResult, TFirst, TSecond, TThird> Having(
+        Func<TFirst, TSecond, TThird, Predicate> predicate
+    ) => Joined(Inner.Having(predicate(Columns.First, Columns.Second, Columns.Third)));
+
+    /// <summary>Projects the joined query onto a new row shape.</summary>
+    /// <typeparam name="T">Projected row type.</typeparam>
+    /// <param name="projection">Builds the projection from all three tables.</param>
+    /// <returns>A builder over the projected query.</returns>
+    public JoinedQuery3<T, TFirst, TSecond, TThird> Select<T>(
+        Func<TFirst, TSecond, TThird, IProjection<T>> projection
+    ) =>
+        new(
+            Inner.Select(projection(Columns.First, Columns.Second, Columns.Third).Build()),
+            Columns.First,
+            Columns.Second,
+            Columns.Third,
+            NextAlias
+        );
+
+    /// <summary>Joins a fourth table with <c>INNER JOIN</c>.</summary>
+    /// <typeparam name="TEntity">Joined entity type.</typeparam>
+    /// <typeparam name="TTable">Strongly typed columns of the joined table.</typeparam>
+    /// <typeparam name="TOptional">Nullable columns shape of the joined table.</typeparam>
+    /// <param name="source">Repository that supplies the joined table.</param>
+    /// <param name="on">Builds the join predicate from all four tables.</param>
+    /// <returns>A builder whose lambdas receive the four tables.</returns>
+    /// <exception cref="InvalidOperationException">The joined repository belongs to a different session.</exception>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TTable> InnerJoin<
+        TEntity,
+        TTable,
+        TOptional
+    >(
+        IQuerySource<TEntity, TTable, TOptional> source,
+        Func<TFirst, TSecond, TThird, TTable, Predicate> on
+    )
+        where TEntity : class
+        where TTable : Table<TEntity>
+    {
+        EnsureSameSession(source.Session);
+        var table = source.CreateTable("join" + NextAlias);
+        return new(
+            Inner.Join(
+                table,
+                on(Columns.First, Columns.Second, Columns.Third, table)
+            ),
+            Columns.First,
+            Columns.Second,
+            Columns.Third,
+            table,
+            NextAlias + 1
+        );
+    }
+
+    /// <summary>Joins a fourth table with <c>LEFT JOIN</c>, exposing nullable columns.</summary>
+    /// <typeparam name="TEntity">Joined entity type.</typeparam>
+    /// <typeparam name="TTable">Strongly typed columns of the joined table.</typeparam>
+    /// <typeparam name="TOptional">Nullable columns shape of the joined table.</typeparam>
+    /// <param name="source">Repository that supplies the joined table.</param>
+    /// <param name="on">Builds the join predicate from all four tables.</param>
+    /// <returns>A builder whose lambdas receive the four tables.</returns>
+    /// <exception cref="InvalidOperationException">The joined repository belongs to a different session.</exception>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TOptional> LeftJoin<
+        TEntity,
+        TTable,
+        TOptional
+    >(
+        IQuerySource<TEntity, TTable, TOptional> source,
+        Func<TFirst, TSecond, TThird, TTable, Predicate> on
+    )
+        where TEntity : class
+        where TTable : Table<TEntity>
+    {
+        EnsureSameSession(source.Session);
+        var alias = "join" + NextAlias;
+        var table = source.CreateTable(alias);
+        return new(
+            Inner.Join(
+                table,
+                on(Columns.First, Columns.Second, Columns.Third, table),
+                JoinKind.Left
+            ),
+            Columns.First,
+            Columns.Second,
+            Columns.Third,
+            source.CreateOptionalTable(alias),
+            NextAlias + 1
+        );
+    }
+
+    /// <summary>Removes duplicate rows, producing <c>SELECT DISTINCT</c>.</summary>
+    /// <returns>A new distinct builder.</returns>
+    public new JoinedQuery3<TResult, TFirst, TSecond, TThird> Distinct() =>
+        Joined(Inner.Distinct());
+
+    /// <summary>Skips a number of rows; requires an ordering for stable results.</summary>
+    /// <param name="count">Rows to skip.</param>
+    /// <returns>A new builder with the offset applied.</returns>
+    public new JoinedQuery3<TResult, TFirst, TSecond, TThird> Skip(int count) =>
+        Joined(Inner.Skip(count));
+
+    /// <summary>Limits the number of returned rows.</summary>
+    /// <param name="count">Maximum rows to return.</param>
+    /// <returns>A new builder with the limit applied.</returns>
+    public new JoinedQuery3<TResult, TFirst, TSecond, TThird> Take(int count) =>
+        Joined(Inner.Take(count));
+
+    private void EnsureSameSession(DataSession session)
+    {
+        if (!ReferenceEquals(Inner.Session, session))
+            throw new InvalidOperationException(
+                "Joined repositories must belong to the same DataSession."
+            );
+    }
+}
+
+/// <summary>
+/// Query builder over four joined tables. Four is the practical limit for the strongly typed builder; reports that
+/// need more tables should project or aggregate into a read model first.
+/// </summary>
+/// <typeparam name="TResult">Row type the query currently returns.</typeparam>
+/// <typeparam name="TFirst">Columns of the originating table.</typeparam>
+/// <typeparam name="TSecond">Columns of the second table.</typeparam>
+/// <typeparam name="TThird">Columns of the third table.</typeparam>
+/// <typeparam name="TFourth">Columns of the fourth table.</typeparam>
+public sealed class JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth>
+    : FluentQuery<TResult, (TFirst First, TSecond Second, TThird Third, TFourth Fourth)>
+{
+    /// <summary>Creates a builder over an already joined query.</summary>
+    /// <param name="query">Query that already contains the joins.</param>
+    /// <param name="first">Columns of the originating table.</param>
+    /// <param name="second">Columns of the second table.</param>
+    /// <param name="third">Columns of the third table.</param>
+    /// <param name="fourth">Columns of the fourth table.</param>
+    /// <param name="nextAlias">First alias suffix that may be used for another join.</param>
+    public JoinedQuery4(
+        Query<TResult> query,
+        TFirst first,
+        TSecond second,
+        TThird third,
+        TFourth fourth,
+        int nextAlias = 3
+    )
+        : base(query, (first, second, third, fourth), nextAlias) { }
+
+    private JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> Joined(
+        Query<TResult> query
+    ) => new(query, Columns.First, Columns.Second, Columns.Third, Columns.Fourth, NextAlias);
+
+    /// <summary>Filters the query with a predicate built from all four tables.</summary>
+    /// <param name="predicate">Builds the condition to apply.</param>
+    /// <returns>A new builder with the condition appended using <c>AND</c>.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> Where(
+        Func<TFirst, TSecond, TThird, TFourth, Predicate> predicate
+    ) =>
+        Joined(
+            Inner.Where(predicate(Columns.First, Columns.Second, Columns.Third, Columns.Fourth))
+        );
+
+    /// <summary>Applies a filter only when the condition is <see langword="true"/>.</summary>
+    /// <param name="condition">Whether to apply the filter.</param>
+    /// <param name="predicate">Builds the condition to apply.</param>
+    /// <returns>The filtered builder, or the same instance when the condition is false.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> WhereIf(
+        bool condition,
+        Func<TFirst, TSecond, TThird, TFourth, Predicate> predicate
+    ) => condition ? Where(predicate) : this;
+
+    /// <summary>Adds the first <c>ORDER BY</c> term, ascending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> OrderBy(
+        Func<TFirst, TSecond, TThird, TFourth, SqlExpression> column
+    ) =>
+        Joined(
+            Inner.OrderBy(
+                new Ordering(
+                    column(Columns.First, Columns.Second, Columns.Third, Columns.Fourth),
+                    false
+                )
+            )
+        );
+
+    /// <summary>Adds the first <c>ORDER BY</c> term, descending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> OrderByDescending(
+        Func<TFirst, TSecond, TThird, TFourth, SqlExpression> column
+    ) =>
+        Joined(
+            Inner.OrderBy(
+                new Ordering(
+                    column(Columns.First, Columns.Second, Columns.Third, Columns.Fourth),
+                    true
+                )
+            )
+        );
+
+    /// <summary>Adds a subsequent <c>ORDER BY</c> term, ascending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> ThenBy(
+        Func<TFirst, TSecond, TThird, TFourth, SqlExpression> column
+    ) =>
+        Joined(
+            Inner.ThenBy(
+                new Ordering(
+                    column(Columns.First, Columns.Second, Columns.Third, Columns.Fourth),
+                    false
+                )
+            )
+        );
+
+    /// <summary>Adds a subsequent <c>ORDER BY</c> term, descending.</summary>
+    /// <param name="column">Expression to sort by.</param>
+    /// <returns>A new ordered builder.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> ThenByDescending(
+        Func<TFirst, TSecond, TThird, TFourth, SqlExpression> column
+    ) =>
+        Joined(
+            Inner.ThenBy(
+                new Ordering(
+                    column(Columns.First, Columns.Second, Columns.Third, Columns.Fourth),
+                    true
+                )
+            )
+        );
+
+    /// <summary>Groups by expressions taken from all four tables.</summary>
+    /// <param name="columns">Expressions to group by.</param>
+    /// <returns>A new grouped builder.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> GroupBy(
+        Func<TFirst, TSecond, TThird, TFourth, SqlExpression[]> columns
+    ) =>
+        Joined(
+            Inner.GroupBy(columns(Columns.First, Columns.Second, Columns.Third, Columns.Fourth))
+        );
+
+    /// <summary>Filters grouped rows, producing a <c>HAVING</c> clause.</summary>
+    /// <param name="predicate">Builds the condition to apply.</param>
+    /// <returns>A new builder with the condition appended using <c>AND</c>.</returns>
+    public JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> Having(
+        Func<TFirst, TSecond, TThird, TFourth, Predicate> predicate
+    ) =>
+        Joined(
+            Inner.Having(
+                predicate(Columns.First, Columns.Second, Columns.Third, Columns.Fourth)
+            )
+        );
+
+    /// <summary>Projects the joined query onto a new row shape.</summary>
+    /// <typeparam name="T">Projected row type.</typeparam>
+    /// <param name="projection">Builds the projection from all four tables.</param>
+    /// <returns>A builder over the projected query.</returns>
+    public JoinedQuery4<T, TFirst, TSecond, TThird, TFourth> Select<T>(
+        Func<TFirst, TSecond, TThird, TFourth, IProjection<T>> projection
+    ) =>
+        new(
+            Inner.Select(
+                projection(Columns.First, Columns.Second, Columns.Third, Columns.Fourth).Build()
+            ),
+            Columns.First,
+            Columns.Second,
+            Columns.Third,
+            Columns.Fourth,
+            NextAlias
+        );
+
+    /// <summary>Removes duplicate rows, producing <c>SELECT DISTINCT</c>.</summary>
+    /// <returns>A new distinct builder.</returns>
+    public new JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> Distinct() =>
+        Joined(Inner.Distinct());
+
+    /// <summary>Skips a number of rows; requires an ordering for stable results.</summary>
+    /// <param name="count">Rows to skip.</param>
+    /// <returns>A new builder with the offset applied.</returns>
+    public new JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> Skip(int count) =>
+        Joined(Inner.Skip(count));
+
+    /// <summary>Limits the number of returned rows.</summary>
+    /// <param name="count">Maximum rows to return.</param>
+    /// <returns>A new builder with the limit applied.</returns>
+    public new JoinedQuery4<TResult, TFirst, TSecond, TThird, TFourth> Take(int count) =>
+        Joined(Inner.Take(count));
 }

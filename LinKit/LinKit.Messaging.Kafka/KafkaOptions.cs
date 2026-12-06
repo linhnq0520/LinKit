@@ -42,6 +42,19 @@ public class KafkaOptions
     public string DeadLetterTopicSuffix { get; set; } = ".dlq";
 
     /// <summary>
+    /// Maximum time between polls before the broker evicts the consumer from the group. A handler that runs longer
+    /// than this is redelivered to another consumer, so it must exceed the slowest expected handler. Defaults to five
+    /// minutes (the client default).
+    /// </summary>
+    public int MaxPollIntervalMs { get; set; } = 300_000;
+
+    /// <summary>Broker session timeout for the consumer group.</summary>
+    public int SessionTimeoutMs { get; set; } = 45_000;
+
+    /// <summary>Delay between attempts of a failed record.</summary>
+    public TimeSpan ProcessingRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// Collects configuration problems; the list is empty when the options are usable. The registered
     /// <c>IValidateOptions&lt;KafkaOptions&gt;</c> runs this on first resolve so a bad configuration fails visibly
     /// instead of degrading silently (an empty group id, for example, re-reads the whole topic on every restart).
@@ -66,6 +79,12 @@ public class KafkaOptions
             errors.Add(
                 "DeadLetterTopicSuffix must not be null; use an empty string to disable the suffix."
             );
+        if (MaxPollIntervalMs <= 0)
+            errors.Add("MaxPollIntervalMs must be greater than zero.");
+        if (SessionTimeoutMs <= 0)
+            errors.Add("SessionTimeoutMs must be greater than zero.");
+        if (ProcessingRetryDelay < TimeSpan.Zero)
+            errors.Add("ProcessingRetryDelay cannot be negative.");
 
         return errors;
     }

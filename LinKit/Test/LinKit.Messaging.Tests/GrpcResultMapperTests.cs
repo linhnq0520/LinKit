@@ -65,6 +65,18 @@ public sealed class GrpcResultMapperTests
     }
 
     [Fact]
+    public void ServerErrorCodeTrailerWinsOverTheStatusCodeName()
+    {
+        var trailers = new Metadata { { "linkit-error-code", "ORDER_CONFLICT" } };
+        var exception = new RpcException(new Status(StatusCode.FailedPrecondition, "conflict"), trailers);
+
+        var result = GrpcResultMapper.ToResult<int>(exception);
+
+        Assert.Equal("ORDER_CONFLICT", result.ErrorCode);
+        Assert.Equal(ResultStatus.Conflict, result.Status);
+    }
+
+    [Fact]
     public void FailedResultDoesNotExposeAValue()
     {
         var result = GrpcResultMapper.ToResult<string>(Error(StatusCode.Unavailable));

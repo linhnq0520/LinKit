@@ -57,8 +57,20 @@ public interface ISagaData
 /// Default <see cref="ISagaData"/> implementation with sensible initial values. Application sagas normally derive from it
 /// and add their own fields.
 /// </summary>
-public class SagaData : ISagaData
+public class SagaData : ISagaData, ICloneable
 {
+    /// <summary>
+    /// Returns a shallow copy with an independent compensation ledger. The in-memory repository uses it to hand every
+    /// caller a detached state object; the copy is reflection-free, so it stays Native AOT safe.
+    /// </summary>
+    /// <returns>A copy of this state instance.</returns>
+    public object Clone()
+    {
+        var copy = (SagaData)MemberwiseClone();
+        copy.CompensatedSteps = new HashSet<string>(CompensatedSteps, StringComparer.Ordinal);
+        return copy;
+    }
+
     /// <inheritdoc />
     public Guid CorrelationId { get; set; } = Guid.NewGuid();
 
@@ -279,8 +291,39 @@ public class InMemorySagaRepository<TData> : ISagaRepository<TData>
     {
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult<TData?>(
-            _store.TryGetValue(correlationId, out var entry) ? entry.Data : null
+            _store.TryGetValue(correlationId, out var entry) ? Clone(entry.Data) : null
         );
+    }
+
+    /// <summary>
+    /// Returns a detached copy of the stored state. Handing out the live instance breaks the optimistic-concurrency
+    /// guarantee: two workers would hold the same object, so the second save compares the version the first save just
+    /// wrote and succeeds, and one worker's changes are lost silently.
+    /// </summary>
+    /// <remarks>
+    /// The copy is produced through <see cref="ICloneable"/>; <see cref="SagaData"/> implements it with
+    /// <c>MemberwiseClone</c>, so no reflection is used and the path stays Native AOT safe. A custom state type that
+    /// does not implement <see cref="ICloneable"/> is rejected instead of handing out a shared instance.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TData"/> does not implement <see cref="ICloneable"/>.</exception>
+    private static TData Clone(TData data)
+    {
+        if (data is not ICloneable cloneable)
+        {
+            throw new InvalidOperationException(
+                $"Saga state '{typeof(TData).FullName}' must implement ICloneable (derive from SagaData) so the in-memory repository can return a detached copy."
+            );
+        }
+
+        var copy = (TData)cloneable.Clone();
+
+        // The compensation ledger is a mutable reference type; a custom clone may still share it.
+        if (ReferenceEquals(copy.CompensatedSteps, data.CompensatedSteps))
+        {
+            copy.CompensatedSteps = new HashSet<string>(data.CompensatedSteps, StringComparer.Ordinal);
+        }
+
+        return copy;
     }
 
     /// <inheritdoc />
@@ -334,10 +377,11 @@ public class InMemorySagaRepository<TData> : ISagaRepository<TData>
         cancellationToken.ThrowIfCancellationRequested();
 
         var cutoff = DateTime.UtcNow - olderThan;
+        // Detached copies as well: the monitor must not hand live state to code that could mutate it.
         IReadOnlyList<TData> stuck = _store
             .Values.Where(entry => entry.Data.UpdatedAtUtc <= cutoff)
             .OrderBy(entry => entry.Data.UpdatedAtUtc)
-            .Select(entry => entry.Data)
+            .Select(entry => Clone(entry.Data))
             .ToArray();
 
         return Task.FromResult(stuck);

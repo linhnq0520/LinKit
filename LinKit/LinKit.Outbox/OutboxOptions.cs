@@ -34,6 +34,22 @@ public sealed class OutboxOptions
     public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
+    /// When <see langword="true"/> (the default) a poll stops at the first failed message so later messages in the same
+    /// batch cannot overtake it. This is what preserves FIFO order per partition key. Set to <see langword="false"/>
+    /// only when the consumers do not depend on ordering.
+    /// </summary>
+    public bool StopBatchOnFailure { get; set; } = true;
+
+    /// <summary>
+    /// How long processed messages are kept before the publisher purges them. <see cref="TimeSpan.Zero"/> or a
+    /// negative value disables purging. Defaults to seven days.
+    /// </summary>
+    public TimeSpan ProcessedRetention { get; set; } = TimeSpan.FromDays(7);
+
+    /// <summary>Maximum number of rows removed by one purge statement.</summary>
+    public int PurgeBatchSize { get; set; } = 500;
+
+    /// <summary>
     /// Ensures the settings are usable. Called automatically by <see cref="InMemoryOutboxStore"/> and
     /// <see cref="OutboxPublisherService"/>, and by <c>AddLinKitOutbox</c> during registration.
     /// </summary>
@@ -70,6 +86,11 @@ public sealed class OutboxOptions
                 nameof(MaxRetryDelay),
                 "Max retry delay cannot be less than the base retry delay."
             );
+        if (PurgeBatchSize <= 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(PurgeBatchSize),
+                "Purge batch size must be greater than zero."
+            );
     }
 
     /// <summary>Exponential backoff with cap: base * 2^(attempt-1).</summary>
@@ -88,5 +109,22 @@ public sealed class OutboxOptions
             return MaxRetryDelay;
 
         return TimeSpan.FromTicks(Math.Min(BaseRetryDelay.Ticks * multiplier, MaxRetryDelay.Ticks));
+    }
+
+    /// <summary>
+    /// Same exponential backoff as <see cref="GetRetryDelay"/>, with +/-20% jitter applied after the cap. Without
+    /// jitter every message that failed together retries at the same instant, which is the thundering herd the backoff
+    /// is supposed to prevent.
+    /// </summary>
+    /// <param name="attempt">1-based attempt number that just failed.</param>
+    /// <returns>A jittered delay, or <see cref="TimeSpan.Zero"/> for an immediate-retry configuration.</returns>
+    public TimeSpan GetRetryDelayWithJitter(int attempt)
+    {
+        var delay = GetRetryDelay(attempt);
+        if (delay == TimeSpan.Zero)
+            return TimeSpan.Zero;
+
+        double factor = 0.8 + (Random.Shared.NextDouble() * 0.4);
+        return TimeSpan.FromTicks((long)(delay.Ticks * factor));
     }
 }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 
@@ -50,8 +51,28 @@ public sealed class JsonPath
     public static JsonPath Parse(string expression)
     {
         ArgumentNullException.ThrowIfNull(expression);
-        return new Parser(expression).Parse();
+
+        // Every string overload funnels through here, so caching turns the per-call parse (list, segment array,
+        // substring per property, StringBuilder) into one dictionary lookup for the paths applications repeat.
+        if (expression.Length > MaxCachedExpressionLength)
+            return new Parser(expression).Parse();
+
+        return Cache.GetOrAdd(
+            expression,
+            static path =>
+            {
+                if (Cache.Count >= MaxCachedPaths)
+                    Cache.Clear();
+                return new Parser(path).Parse();
+            }
+        );
     }
+
+    private const int MaxCachedExpressionLength = 128;
+    private const int MaxCachedPaths = 1024;
+
+    private static readonly ConcurrentDictionary<string, JsonPath> Cache =
+        new(StringComparer.Ordinal);
 
     /// <summary>Returns the original path expression.</summary>
     public override string ToString() => Expression;

@@ -346,30 +346,72 @@ public class UnitOfWork : IUnitOfWork
             );
     }
 
-    /// <summary>Disposes the transaction, the connection and the internal lock.</summary>
+    /// <summary>Rolls back an open transaction and releases the connection.</summary>
+    /// <remarks>
+    /// The internal semaphore is intentionally not disposed: a commit or rollback that is still in flight would throw
+    /// <see cref="ObjectDisposedException"/> from it, and a semaphore holds no unmanaged resource that requires
+    /// disposal.
+    /// </remarks>
     public void Dispose()
     {
-        _syncLock.Dispose();
-        _transaction?.Dispose();
+        if (_transaction is not null)
+        {
+            try
+            {
+                _transaction.Rollback();
+            }
+            catch (Exception)
+            {
+                // Disposal must not throw; the connection is discarded anyway.
+            }
+
+            try
+            {
+                _transaction.Dispose();
+            }
+            catch (Exception)
+            {
+                // Ignore.
+            }
+
+            _transaction = null;
+        }
+
         _connection?.Dispose();
-        _transaction = null;
         _connection = null;
     }
 
-    /// <summary>Asynchronously disposes the transaction, the connection and the internal lock.</summary>
+    /// <summary>Rolls back an open transaction and releases the connection.</summary>
     /// <returns>A task that completes when the resources are released.</returns>
     public async ValueTask DisposeAsync()
     {
         if (_transaction != null)
         {
-            await _transaction.DisposeAsync();
+            try
+            {
+                await _transaction.RollbackAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Disposal must not throw; the connection is discarded anyway.
+            }
+
+            try
+            {
+                await _transaction.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Ignore.
+            }
+
             _transaction = null;
         }
+
         if (_connection != null)
         {
-            await _connection.DisposeAsync();
+            await _connection.DisposeAsync().ConfigureAwait(false);
             _connection = null;
         }
-        _syncLock.Dispose();
     }
 }

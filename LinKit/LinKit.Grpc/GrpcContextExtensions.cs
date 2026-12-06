@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Grpc.Core;
@@ -91,17 +92,12 @@ public static class GrpcContextExtensions
 
         if (targetType.IsValueType)
         {
-            try
-            {
-                return (T)Convert.ChangeType(value, targetType);
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidCastException(
-                    $"Cannot convert header '{key}' with value '{value}' to type {targetType.Name}.",
-                    ex
-                );
-            }
+            if (TryConvertScalar<T>(value, out var converted))
+                return converted;
+
+            throw new InvalidCastException(
+                $"Cannot convert header '{key}' with value '{value}' to type {targetType.Name}."
+            );
         }
 
         if (serializerContext is null)
@@ -164,17 +160,12 @@ public static class GrpcContextExtensions
 
         if (targetType.IsValueType)
         {
-            try
-            {
-                return (T)Convert.ChangeType(value, targetType);
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidCastException(
-                    $"Cannot convert header '{key}' with value '{value}' to type {targetType.Name}.",
-                    ex
-                );
-            }
+            if (TryConvertScalar<T>(value, out var converted))
+                return converted;
+
+            throw new InvalidCastException(
+                $"Cannot convert header '{key}' with value '{value}' to type {targetType.Name}."
+            );
         }
 
         try
@@ -187,6 +178,56 @@ public static class GrpcContextExtensions
                 $"Cannot deserialize header '{key}' with value '{value}' to type {targetType.Name}.",
                 ex
             );
+        }
+    }
+
+    /// <summary>
+    /// Converts a header string to a scalar type. Parsing is culture invariant (a header contract must not depend on
+    /// the server locale), unwraps <see cref="Nullable{T}"/> (which <c>Convert.ChangeType</c> cannot handle) and
+    /// supports enums, GUIDs, dates and time spans that <c>Convert.ChangeType</c> also rejects.
+    /// </summary>
+    private static bool TryConvertScalar<T>(string value, out T result)
+    {
+        var type = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        try
+        {
+            object converted;
+            if (type == typeof(string))
+                converted = value;
+            else if (type == typeof(bool))
+                converted = bool.Parse(value);
+            else if (type.IsEnum)
+                converted = Enum.Parse(type, value, ignoreCase: true);
+            else if (type == typeof(Guid))
+                converted = Guid.Parse(value);
+            else if (type == typeof(DateOnly))
+                converted = DateOnly.Parse(value, CultureInfo.InvariantCulture);
+            else if (type == typeof(TimeOnly))
+                converted = TimeOnly.Parse(value, CultureInfo.InvariantCulture);
+            else if (type == typeof(DateTime))
+                converted = DateTime.Parse(
+                    value,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind
+                );
+            else if (type == typeof(DateTimeOffset))
+                converted = DateTimeOffset.Parse(
+                    value,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind
+                );
+            else if (type == typeof(TimeSpan))
+                converted = TimeSpan.Parse(value, CultureInfo.InvariantCulture);
+            else
+                converted = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+
+            result = (T)converted;
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException or ArgumentException)
+        {
+            result = default!;
+            return false;
         }
     }
 }

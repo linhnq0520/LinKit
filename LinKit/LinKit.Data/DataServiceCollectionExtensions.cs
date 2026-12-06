@@ -404,8 +404,13 @@ public static class DataServiceCollectionExtensions
             LinKit.Data.Migrations.MigrationRunner
         >();
 
-        // Default empty migration registry if not supplied by Source Generator
-        services.AddSingleton<LinKit.Data.Migrations.IMigrationRegistry, EmptyMigrationRegistry>();
+        // Default empty migration registry if not supplied by the source generator. TryAdd matters: the generated
+        // registration uses AddSingleton as well, so an unconditional Add here would silently disable every migration
+        // whenever AddLinKitDataCore runs after the generated extension.
+        Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton<
+            LinKit.Data.Migrations.IMigrationRegistry,
+            EmptyMigrationRegistry
+        >(services);
 
         if (
             options.EnsureDatabaseCreated

@@ -28,6 +28,7 @@ LinKit does not require EF Core or heavy runtime ORMs. It provides additive sche
       .LeftJoin(data.Supplier, (p, s) => p.SupplierId.Equal(s.Id))
       .Where((p, c, s) => c.Name.Equal("Books") & p.Price >= 15m);
   ```
+  Both join methods chain: `InnerJoin`/`LeftJoin` return `JoinedQuery` → `JoinedQuery3` → `JoinedQuery4`, so a report can join up to four tables with the same typed predicates, `GroupBy`, `Having` and projection support. Beyond four tables, aggregate into a read model first.
 - **Source-Generated DTO Projections (`[DataRecord]`)**: Generates zero-reflection `{Record}Projection` mappers for fast SQL-to-DTO reading:
   ```csharp
   var dtos = await query
@@ -91,6 +92,24 @@ PagedResult<ProductEntity> result = await repository.Query()
 - **Cross-Instance Migration Lock**: `MigrationRunner` takes a database-level lock so concurrent application instances do not migrate simultaneously — `sp_getapplock` (SQL Server), `pg_advisory_lock` (PostgreSQL), `GET_LOCK` (MySQL). SQLite and Oracle do not take a cross-instance lock.
 - **Natural Version Ordering & Error Propagation**: Migration versions are ordered naturally (numeric segments compared as numbers, so `"v9"` runs before `"v10"`), and history-read errors are surfaced instead of swallowed.
 - **Escaped Identifiers & Compile-Time Safety**: All schema/DDL dialects escape identifiers and catalog-query literals (quote/backtick/bracket doubling). Table or column names containing quote or bracket characters are rejected at compile time by generator diagnostic **LNKDATA005** (error).
+- **Code-First Data Migrations**: `IMigrationContext.GetMigrationRepository<TEntity, TId>(tenantId)` returns a `Repository<TEntity, TId>` bound to the migration's own connection and transaction. Seeds and backfills use the normal repository/LINQ API instead of provider-specific `INSERT`/`UPDATE` SQL, join the migration transaction (so a failure rolls them back), and run unchanged on every supported database. The tenant column is filled from the scope automatically on insert and enforced on every read/write. DDL still uses SQL because each provider spells `ALTER TABLE`/index creation differently.
+- **Provider Value Binding**: PostgreSQL columns are created as `timestamp without time zone`, so `DateTime` parameters are normalized to `DateTimeKind.Unspecified` (the clock reading is preserved) instead of failing under Npgsql's strict Kind checks. `[JsonColumn]` properties are stored as `jsonb` on PostgreSQL and their parameters are emitted with an explicit `::jsonb` cast.
+
+```csharp
+[Migration("2026.12.05.01", Description = "Seed demo catalog products")]
+public sealed class SeedCatalogProductsMigration : IMigration
+{
+    public async Task UpAsync(IMigrationContext context, CancellationToken ct = default)
+    {
+        Repository<Product, Guid> products = context.GetMigrationRepository<Product, Guid>("demo");
+
+        if (await products.FindAsync(KeyboardId, ct) is null)
+            await products.InsertAsync(
+                new Product { Id = KeyboardId, Name = "Mechanical Keyboard", Price = 129m, Stock = 25 },
+                ct);
+    }
+}
+```
 
 ### 6. Raw SQL & Stored Procedure Fallbacks
 
@@ -418,3 +437,20 @@ builder.Services.AddScoped<IUnitOfWorkInterceptor, AuditUnitOfWorkInterceptor>()
 
 Licensed under the [MIT License](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
 
+
+## Reliability hardening
+
+- `MaxInItems` is bounded by each provider's parameter limit (SQLite 900, SQL Server 2000, PostgreSQL/MySQL 30000, Oracle 1000), so `FindManyAsync` and `IN` lists are split instead of throwing once a list is large.
+- `InsertRangeAsync` inserts generated-key rows one at a time inside one transaction, because `OUTPUT`/`RETURNING` do not guarantee key order and positional assignment could write another row's identity.
+- `DeleteRangeAsync` de-duplicates keys before asserting the affected-row count.
+- `AddLinKitDataCore` registers the empty migration registry with `TryAddSingleton`, so it can never override the generated registry.
+- Releasing a session no longer throws while a stream is active, and rollback-on-dispose no longer masks the original exception.
+
+### Schema-qualified tables
+
+- DDL probes and the generated repository SQL render `schema.table` as two quoted identifiers (`[sales].[Orders]`, `sales`.`Orders`, `"sales"."Orders"`), and SQL Server `OBJECT_ID`/`sys.tables` checks are schema-aware. Schema synchronization groups tables by `(schema, name)`.
+
+### Performance notes
+
+- `Query()` reuses a cached root plan per table accessor, and `Repository` caches its table and key column, so starting a query no longer rebuilds the per-column projection (≈824 B → ≈80 B per call in the included benchmark).
+- `TableModel` caches the primary-key, soft-delete, version and tenant lookups instead of scanning the column list on every write.

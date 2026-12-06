@@ -15,7 +15,10 @@ internal record RouteGroupInfo(
     string? Feature,
     bool RequireAuthorization,
     string? Policies,
-    IReadOnlyList<string> Filters
+    IReadOnlyList<string> Filters,
+    // Set for a class-level [ApiRouteGroup]; null for an assembly-level one. When set, the group applies to endpoints
+    // declared in that namespace (or a child namespace), which is how a module marker class scopes its group.
+    string? OwnerNamespace = null
 );
 
 internal record EndpointInfo(
@@ -79,6 +82,7 @@ internal sealed class RouteGroupListComparer : IEqualityComparer<List<RouteGroup
                 || a.Feature != b.Feature
                 || a.RequireAuthorization != b.RequireAuthorization
                 || a.Policies != b.Policies
+                || a.OwnerNamespace != b.OwnerNamespace
                 || !a.Filters.SequenceEqual(b.Filters, StringComparer.Ordinal)
             )
             {
@@ -111,6 +115,11 @@ internal sealed class RouteGroupListComparer : IEqualityComparer<List<RouteGroup
                     + (group.Policies is null
                         ? 0
                         : StringComparer.Ordinal.GetHashCode(group.Policies));
+                hash =
+                    (hash * 31)
+                    + (group.OwnerNamespace is null
+                        ? 0
+                        : StringComparer.Ordinal.GetHashCode(group.OwnerNamespace));
                 foreach (string filter in group.Filters)
                     hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(filter);
                 hash = (hash * 31) + group.Filters.Count;
@@ -151,7 +160,10 @@ internal static class EndpointsGeneratorPart
         IncrementalGeneratorInitializationContext context,
         IncrementalValueProvider<string> generatedNamespace)
     {
-        IncrementalValueProvider<List<RouteGroupInfo>> routeGroups =
+        // Assembly-level groups keep their existing semantics. Class-level groups were accepted by the attribute but
+        // ignored by the generator; they are collected here and scoped to the declaring namespace (or the Feature they
+        // name), so a module marker class can own its group without touching every endpoint.
+        IncrementalValueProvider<(List<RouteGroupInfo> Groups, List<string> Filters)> assemblyGroups =
             context.CompilationProvider.Select(
                 (compilation, _) =>
                 {
@@ -173,26 +185,81 @@ internal static class EndpointsGeneratorPart
                     {
                         if (attr.AttributeClass?.ToDisplayString() == RouteGroupAttributeName)
                         {
-                            RouteGroupInfo? group = ExtractRouteGroupInfo(attr);
+                            RouteGroupInfo? group = ExtractRouteGroupInfo(attr, ownerNamespace: null);
                             if (group != null)
-                            {
-                                if (assemblyFilters.Count > 0)
-                                {
-                                    var combinedFilters = new List<string>(group.Filters);
-                                    foreach (var af in assemblyFilters)
-                                    {
-                                        if (!combinedFilters.Contains(af))
-                                            combinedFilters.Add(af);
-                                    }
-                                    group = group with { Filters = combinedFilters };
-                                }
-                                groups.Add(group);
-                            }
+                                groups.Add(ApplyAssemblyFilters(group, assemblyFilters));
                         }
                     }
+                    return (groups, assemblyFilters);
+                }
+            );
+
+        IncrementalValuesProvider<RouteGroupInfo> classGroups = context
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                RouteGroupAttributeName,
+                predicate: static (node, _) => node is ClassDeclarationSyntax,
+                transform: static (ctx, _) =>
+                {
+                    string? ownerNamespace = ctx.TargetSymbol.ContainingNamespace?.ToDisplayString();
+                    List<RouteGroupInfo> groups = [];
+                    foreach (AttributeData attr in ctx.Attributes)
+                    {
+                        RouteGroupInfo? group = ExtractRouteGroupInfo(attr, ownerNamespace);
+                        if (group != null)
+                            groups.Add(group);
+                    }
+                    return (IReadOnlyList<RouteGroupInfo>)groups;
+                }
+            )
+            .SelectMany(static (items, _) => items);
+
+        IncrementalValueProvider<List<RouteGroupInfo>> routeGroups = assemblyGroups
+            .Combine(classGroups.Collect())
+            .Select(
+                (data, _) =>
+                {
+                    List<RouteGroupInfo> groups = [.. data.Left.Groups];
+
+                    foreach (RouteGroupInfo group in data.Right)
+                    {
+                        // Assembly-level EndpointFilter attributes apply to every group, including class-level ones.
+                        RouteGroupInfo effective = ApplyAssemblyFilters(group, data.Left.Filters);
+                        bool duplicate = groups.Any(existing =>
+                            existing.Prefix == effective.Prefix
+                            && existing.Feature == effective.Feature
+                            && existing.OwnerNamespace == effective.OwnerNamespace
+                            && existing.Tag == effective.Tag
+                            && existing.RequireAuthorization == effective.RequireAuthorization
+                            && existing.Policies == effective.Policies
+                        );
+                        if (!duplicate)
+                            groups.Add(effective);
+                    }
+
+                    // Deterministic ordering keeps the generated file stable across incremental runs.
+                    groups.Sort(
+                        static (left, right) =>
+                        {
+                            int byNamespace = string.CompareOrdinal(
+                                left.OwnerNamespace ?? string.Empty,
+                                right.OwnerNamespace ?? string.Empty
+                            );
+                            if (byNamespace != 0)
+                                return byNamespace;
+                            int byFeature = string.CompareOrdinal(
+                                left.Feature ?? string.Empty,
+                                right.Feature ?? string.Empty
+                            );
+                            return byFeature != 0
+                                ? byFeature
+                                : string.CompareOrdinal(left.Prefix, right.Prefix);
+                        }
+                    );
+
                     return groups;
                 }
-            ).WithComparer(RouteGroupListComparer.Instance);
+            )
+            .WithComparer(RouteGroupListComparer.Instance);
 
         IncrementalValuesProvider<EndpointInfo?> endpointDeclarations =
             GetEndpointDeclarations(context);
@@ -251,6 +318,7 @@ internal static class EndpointsGeneratorPart
             endpointDeclarations.Collect().Combine(routeGroups).Combine(generatedNamespace),
             (spc, data) =>
             {
+                spc.CancellationToken.ThrowIfCancellationRequested();
                 var (endpointsAndGroups, namespaceName) = data;
                 var (endpoints, groups) = endpointsAndGroups;
                 List<EndpointInfo> validEndpoints = endpoints.OfType<EndpointInfo>().ToList();
@@ -385,7 +453,10 @@ internal static class EndpointsGeneratorPart
         return endpoints.SelectMany((items, _) => items);
     }
 
-    private static RouteGroupInfo? ExtractRouteGroupInfo(AttributeData attr)
+    private static RouteGroupInfo? ExtractRouteGroupInfo(
+        AttributeData attr,
+        string? ownerNamespace
+    )
     {
         if (attr.ConstructorArguments.Length == 0)
         {
@@ -434,7 +505,34 @@ internal static class EndpointsGeneratorPart
                     break;
             }
         }
-        return new RouteGroupInfo(prefix!, tag, feature, requireAuth, policies, filters);
+        return new RouteGroupInfo(
+            prefix!,
+            tag,
+            feature,
+            requireAuth,
+            policies,
+            filters,
+            ownerNamespace
+        );
+    }
+
+    /// <summary>Merges the assembly-level <c>[EndpointFilter]</c> types into a group without duplicating entries.</summary>
+    private static RouteGroupInfo ApplyAssemblyFilters(
+        RouteGroupInfo group,
+        IReadOnlyList<string> assemblyFilters
+    )
+    {
+        if (assemblyFilters.Count == 0)
+            return group;
+
+        List<string> combined = [.. group.Filters];
+        foreach (string filter in assemblyFilters)
+        {
+            if (!combined.Contains(filter))
+                combined.Add(filter);
+        }
+
+        return group with { Filters = combined };
     }
 
     private static EndpointInfo? GetEndpointInfoFromSymbol(
@@ -804,7 +902,10 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine("using Microsoft.AspNetCore.Routing;");
         sb.AppendLine("using Microsoft.Extensions.DependencyInjection;"); // Required for Keyed Services
         sb.AppendLine("using LinKit.Core.Endpoints;");
+        // Generated code must compile even when the consumer disables ImplicitUsings.
+        sb.AppendLine("using System;");
         sb.AppendLine("using System.Threading;");
+        sb.AppendLine("using System.Threading.Tasks;");
         sb.AppendLine();
         sb.AppendLine($"namespace {generatedNamespace}");
         sb.AppendLine("{");
@@ -841,7 +942,9 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine("                }");
         sb.AppendLine("                var val = res.GetRawValue();");
         sb.AppendLine("                if (val is null) return statusCode switch { 204 => Microsoft.AspNetCore.Http.Results.NoContent(), 201 => Microsoft.AspNetCore.Http.Results.StatusCode(201), 202 => Microsoft.AspNetCore.Http.Results.Accepted(), _ => Microsoft.AspNetCore.Http.Results.StatusCode(statusCode) };");
-        sb.AppendLine("                return statusCode switch { 201 => Microsoft.AspNetCore.Http.TypedResults.Created(string.Empty, result), 202 => Microsoft.AspNetCore.Http.TypedResults.Accepted(string.Empty, result), 204 => Microsoft.AspNetCore.Http.Results.NoContent(), 200 => Microsoft.AspNetCore.Http.TypedResults.Ok(result), _ => Microsoft.AspNetCore.Http.Results.Json(result, statusCode: statusCode) };");
+        // Serialize the payload, not the Result wrapper: TypedResults.Ok(result) would emit
+        // { IsSuccess, Status, ErrorCode, Value, ... } as the response body.
+        sb.AppendLine("                return statusCode switch { 201 => Microsoft.AspNetCore.Http.TypedResults.Created(string.Empty, val), 202 => Microsoft.AspNetCore.Http.TypedResults.Accepted(string.Empty, val), 204 => Microsoft.AspNetCore.Http.Results.NoContent(), 200 => Microsoft.AspNetCore.Http.TypedResults.Ok(val), _ => Microsoft.AspNetCore.Http.Results.Json(val, statusCode: statusCode) };");
         sb.AppendLine("            }");
         sb.AppendLine();
         sb.AppendLine("            // 1. Clean Architecture FileResponse");
@@ -891,53 +994,68 @@ internal static class EndpointsGeneratorPart
         );
         sb.AppendLine("        {");
 
-        var groupedEndpoints = endpoints.GroupBy(e => e.GroupPrefix ?? e.FeatureName).ToList();
+        // Resolve the group per endpoint. A class-level [ApiRouteGroup] is scoped to its namespace, so two modules can
+        // share a feature name (or have no group) without forcing every endpoint through one MapGroup call.
+        var assignments = endpoints
+            .OrderBy(endpoint => endpoint.RequestType, StringComparer.Ordinal)
+            .Select(endpoint => (Endpoint: endpoint, Group: ResolveRouteGroup(endpoint, routeGroups)))
+            .ToList();
 
-        foreach (var group in groupedEndpoints)
+        var groupVariables = new Dictionary<string, string>(StringComparer.Ordinal);
+        int groupIndex = 0;
+
+        foreach ((EndpointInfo endpoint, RouteGroupInfo? groupInfo) in assignments)
         {
-            string groupKey = group.Key;
-            RouteGroupInfo? groupInfo = routeGroups.FirstOrDefault(g =>
-                g.Feature == groupKey || g.Prefix == groupKey
-            );
-
+            string builder = "app";
             if (groupInfo != null)
             {
-                sb.AppendLine($"            // Group: {groupKey}");
-                sb.AppendLine(
-                    $"            var group_{SanitizeIdentifier(groupKey)} = app.MapGroup(\"{EscapeString(NormalizeRoute(groupInfo.Prefix))}\")"
-                );
-                if (!string.IsNullOrEmpty(groupInfo.Tag))
+                string configKey = GroupConfigKey(groupInfo);
+                if (!groupVariables.TryGetValue(configKey, out string? groupVariable))
                 {
-                    sb.AppendLine($"                .WithTags(\"{EscapeString(groupInfo.Tag!)}\")");
-                }
+                    string suffix = SanitizeIdentifier(groupInfo.Feature ?? groupInfo.Prefix);
+                    groupVariable =
+                        $"group_{(suffix.Length == 0 ? "root" : suffix)}_{groupIndex++}";
+                    groupVariables[configKey] = groupVariable;
 
-                if (groupInfo.RequireAuthorization)
-                {
-                    sb.AppendLine("                .RequireAuthorization()");
-                }
-
-                if (!string.IsNullOrEmpty(groupInfo.Policies))
-                {
-                    var policies = groupInfo.Policies!.Split(',').Select(p => $"\"{EscapeString(p.Trim())}\"");
                     sb.AppendLine(
-                        $"                .RequireAuthorization({string.Join(", ", policies)})"
+                        $"            // Group: {groupInfo.Prefix} ({groupInfo.Feature ?? groupInfo.OwnerNamespace ?? "assembly"})"
                     );
+                    sb.AppendLine(
+                        $"            var {groupVariable} = app.MapGroup(\"{EscapeString(NormalizeRoute(groupInfo.Prefix))}\")"
+                    );
+                    if (!string.IsNullOrEmpty(groupInfo.Tag))
+                    {
+                        sb.AppendLine($"                .WithTags(\"{EscapeString(groupInfo.Tag!)}\")");
+                    }
+
+                    if (groupInfo.RequireAuthorization)
+                    {
+                        sb.AppendLine("                .RequireAuthorization()");
+                    }
+
+                    if (!string.IsNullOrEmpty(groupInfo.Policies))
+                    {
+                        var policies = groupInfo
+                            .Policies!.Split(',')
+                            .Select(p => $"\"{EscapeString(p.Trim())}\"");
+                        sb.AppendLine(
+                            $"                .RequireAuthorization({string.Join(", ", policies)})"
+                        );
+                    }
+
+                    foreach (var filter in groupInfo.Filters)
+                    {
+                        sb.AppendLine($"                .AddEndpointFilter<{filter}>()");
+                    }
+
+                    sb.AppendLine("                ;");
+                    sb.AppendLine();
                 }
 
-                foreach (var filter in groupInfo.Filters)
-                {
-                    sb.AppendLine($"                .AddEndpointFilter<{filter}>()");
-                }
-
-                sb.AppendLine("                ;");
-                sb.AppendLine();
+                builder = groupVariable;
             }
 
-            foreach (var endpoint in group)
-            {
-                GenerateEndpoint(sb, endpoint, groupInfo, groupKey);
-            }
-            sb.AppendLine();
+            GenerateEndpoint(sb, endpoint, groupInfo, builder);
         }
 
         sb.AppendLine("            return app;");
@@ -948,11 +1066,125 @@ internal static class EndpointsGeneratorPart
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Picks the group that applies to one endpoint. Precedence: an exact namespace match from a class-level group,
+    /// then a class-level group below that namespace, then an explicit <see cref="RouteGroupInfo.Feature"/>, then the
+    /// endpoint's <c>Group</c> prefix, then the legacy rule (group prefix equals the feature/prefix key).
+    /// </summary>
+    private static RouteGroupInfo? ResolveRouteGroup(
+        EndpointInfo endpoint,
+        IReadOnlyList<RouteGroupInfo> groups
+    )
+    {
+        string endpointNamespace = NamespaceOf(endpoint.RequestType);
+        RouteGroupInfo? best = null;
+        int bestScore = -1;
+
+        foreach (RouteGroupInfo group in groups)
+        {
+            int score = -1;
+
+            if (group.OwnerNamespace is not null)
+            {
+                if (string.Equals(endpointNamespace, group.OwnerNamespace, StringComparison.Ordinal))
+                    score = 100 + group.OwnerNamespace.Length;
+                else if (
+                    endpointNamespace.StartsWith(
+                        group.OwnerNamespace + ".",
+                        StringComparison.Ordinal
+                    )
+                )
+                    score = 80 + group.OwnerNamespace.Length;
+            }
+
+            if (
+                score < 0
+                && !string.IsNullOrEmpty(group.Feature)
+                && string.Equals(group.Feature, endpoint.FeatureName, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                score = 60;
+            }
+
+            if (
+                score < 0
+                && endpoint.GroupPrefix is not null
+                && string.Equals(group.Prefix, endpoint.GroupPrefix, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                score = 40;
+            }
+
+            if (score < 0)
+            {
+                // The endpoint route already starts with the group prefix (the common assembly-level layout). Match on
+                // the route boundary so /api/v1 does not capture /api/v10.
+                string normalizedPrefix = NormalizeRoute(group.Prefix);
+                if (
+                    endpoint.Route.Equals(normalizedPrefix, StringComparison.OrdinalIgnoreCase)
+                    || endpoint.Route.StartsWith(
+                        normalizedPrefix + "/",
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                {
+                    score = 30;
+                }
+            }
+
+            if (
+                score < 0
+                && string.Equals(
+                    group.Prefix,
+                    endpoint.GroupPrefix ?? endpoint.FeatureName,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            {
+                // Backward compatibility: before class-level groups existed, a group was matched by prefix == feature.
+                score = 20;
+            }
+
+            if (score > bestScore)
+            {
+                best = group;
+                bestScore = score;
+            }
+        }
+
+        return best;
+    }
+
+    private static string NamespaceOf(string fullyQualifiedTypeName)
+    {
+        string name = fullyQualifiedTypeName.StartsWith("global::", StringComparison.Ordinal)
+            ? fullyQualifiedTypeName.Substring("global::".Length)
+            : fullyQualifiedTypeName;
+
+        int lastDot = name.LastIndexOf('.');
+        return lastDot <= 0 ? string.Empty : name.Substring(0, lastDot);
+    }
+
+    /// <summary>
+    /// Identity of a group configuration. Endpoints that resolve to the same configuration share one MapGroup call;
+    /// two modules with the same prefix but different tags/filters get separate calls.
+    /// </summary>
+    private static string GroupConfigKey(RouteGroupInfo group) =>
+        string.Join(
+            "|",
+            group.Prefix,
+            group.Tag ?? string.Empty,
+            group.Feature ?? string.Empty,
+            group.RequireAuthorization ? "1" : "0",
+            group.Policies ?? string.Empty,
+            string.Join(",", group.Filters)
+        );
+
     private static void GenerateEndpoint(
         StringBuilder sb,
         EndpointInfo endpoint,
         RouteGroupInfo? groupInfo,
-        string groupKey
+        string builder
     )
     {
         List<string> handlerParams = [];
@@ -981,7 +1213,6 @@ internal static class EndpointsGeneratorPart
         handlerParams.Add("CancellationToken cancellationToken");
 
         string mapMethod = $"Map{endpoint.HttpMethod}";
-        string builder = groupInfo != null ? $"group_{SanitizeIdentifier(groupKey)}" : "app";
         string finalRoute;
         if (groupInfo != null)
         {
@@ -995,7 +1226,10 @@ internal static class EndpointsGeneratorPart
         }
         else
         {
-            finalRoute = endpoint.Route;
+            // Keep the root route "/" intact, but emit the common case without a redundant leading slash. Both forms
+            // are equivalent to ASP.NET Core; the trimmed form keeps the generated file consistent with grouped routes.
+            finalRoute =
+                endpoint.Route.Length > 1 ? endpoint.Route.TrimStart('/') : endpoint.Route;
         }
 
         sb.AppendLine(
@@ -1042,10 +1276,17 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine(
             $"            .WithName(\"{EscapeString(endpointName)}\")"
         );
-        string finalTag = !string.IsNullOrEmpty(endpoint.Tag)
-            ? endpoint.Tag!
-            : endpoint.FeatureName;
-        sb.AppendLine($"            .WithTags(\"{EscapeString(finalTag)}\")");
+        // Precedence: explicit endpoint tag, then the group tag, then the feature name. A group tag already flows to
+        // every endpoint through MapGroup(), so tagging them again would duplicate the metadata in OpenAPI.
+        string? finalTag = !string.IsNullOrEmpty(endpoint.Tag)
+            ? endpoint.Tag
+            : string.IsNullOrEmpty(groupInfo?.Tag)
+                ? endpoint.FeatureName
+                : null;
+        if (finalTag is not null)
+        {
+            sb.AppendLine($"            .WithTags(\"{EscapeString(finalTag)}\")");
+        }
 
         if (!string.IsNullOrEmpty(endpoint.Summary))
         {
@@ -1203,10 +1444,20 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine("                    switch (exception)");
         sb.AppendLine("                    {");
 
-        // Built-in handlers
+        // Built-in handlers. LinKit's pipeline throws LinKit.Core.Validation.ValidationException, which is unrelated to
+        // System.ComponentModel.DataAnnotations.ValidationException; qualify the type so the generated handler does not
+        // silently fall through to 500. The DataAnnotations variant is mapped too for handlers that use it directly.
         AddBuiltInException(
             sb,
-            "ValidationException",
+            "global::LinKit.Core.Validation.ValidationException",
+            "HttpStatusCode.BadRequest",
+            "Validation Error",
+            400,
+            "ex.Message"
+        );
+        AddBuiltInException(
+            sb,
+            "global::System.ComponentModel.DataAnnotations.ValidationException",
             "HttpStatusCode.BadRequest",
             "Validation Error",
             400,

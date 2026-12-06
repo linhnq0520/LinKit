@@ -70,6 +70,15 @@
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <PackageReleaseNotes>Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
     <EnablePackageValidation>true</EnablePackageValidation>
+    <!--
+      EnablePackageValidation alone checks that the package is internally consistent across TFMs; it does not compare
+      against the previously published release. Pass -p:LinKitPackageValidationBaseline=<version> in the release
+      workflow (or set it per package) to turn on the compatibility check against that baseline and fail on a binary
+      breaking change that was shipped as a patch/minor.
+    -->
+    <PackageValidationBaselineVersion
+      Condition="'$(LinKitPackageValidationBaseline)' != ''"
+      >$(LinKitPackageValidationBaseline)</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <!--

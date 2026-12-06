@@ -67,7 +67,52 @@ public sealed class DialectUnitTests
         Assert.Equal(1500, renderer.Parameters.Count);
     }
 
-        [Fact]
+    [Fact]
+    public void SchemaQualifiedTableProbesIncludeTheSchema()
+    {
+        var table = new TableSchemaMetadata
+        {
+            TableName = "Orders",
+            Schema = "sales",
+            EntityType = typeof(object),
+            Columns = [],
+        };
+
+        string sqlServer = new SqlServerDialect().GenerateGetExistingColumnsSql(table);
+        Assert.Contains("TABLE_SCHEMA = N'sales'", sqlServer);
+
+        string mysql = new MySqlDialect().GenerateGetExistingColumnsSql(table);
+        Assert.Contains("TABLE_SCHEMA = 'sales'", mysql);
+        Assert.DoesNotContain("DATABASE()", mysql);
+
+        string postgres = new PostgreSqlDialect().GenerateGetExistingColumnsSql(table);
+        Assert.Contains("table_schema = 'sales'", postgres);
+    }
+
+    [Fact]
+    public void SqlServerObjectIdIsSchemaQualified()
+    {
+        var table = new TableSchemaMetadata
+        {
+            TableName = "Orders",
+            Schema = "sales",
+            EntityType = typeof(object),
+            Columns = [],
+        };
+        var column = new ColumnSchemaMetadata
+        {
+            PropertyName = "Id",
+            ColumnName = "Id",
+            ClrTypeName = "System.Int32",
+            IsPrimaryKey = true,
+        };
+
+        string sql = new SqlServerDialect().GenerateAddColumnSql(table, column);
+
+        Assert.Contains("OBJECT_ID(N'sales.Orders')", sql);
+    }
+
+    [Fact]
     public void Linq_StringFunctions_TranslateToLowerUpperTrim()
     {
         var mapping = new Dictionary<string, string> { ["Name"] = "Name" };

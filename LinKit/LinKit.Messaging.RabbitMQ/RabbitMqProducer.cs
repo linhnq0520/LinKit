@@ -54,7 +54,7 @@ public sealed class RabbitMqProducer : IBrokerProducer, IDisposable
     /// <exception cref="ArgumentNullException"><paramref name="message"/> is <see langword="null"/>.</exception>
     /// <exception cref="System.IO.IOException">The broker negatively acknowledged the message, the channel closed before the
     /// confirm arrived, or the confirm timed out.</exception>
-    public async Task ProduceAsync(
+    public Task ProduceAsync(
         string topicOrExchange,
         string routingKey,
         object message,
@@ -63,7 +63,42 @@ public sealed class RabbitMqProducer : IBrokerProducer, IDisposable
     )
     {
         ArgumentNullException.ThrowIfNull(message);
+        return ProduceCoreAsync(
+            topicOrExchange,
+            routingKey,
+            LinKitMessageJson.SerializeToUtf8Bytes(message),
+            message.GetType().Name,
+            headers,
+            cancellationToken
+        );
+    }
 
+    /// <inheritdoc/>
+    public Task ProduceAsync(
+        string topicOrExchange,
+        string routingKey,
+        ReadOnlyMemory<byte> payload,
+        MessageHeaders? headers,
+        CancellationToken cancellationToken
+    ) =>
+        ProduceCoreAsync(
+            topicOrExchange,
+            routingKey,
+            payload,
+            headers?.MessageType ?? "Json",
+            headers,
+            cancellationToken
+        );
+
+    private async Task ProduceCoreAsync(
+        string topicOrExchange,
+        string routingKey,
+        ReadOnlyMemory<byte> body,
+        string messageType,
+        MessageHeaders? headers,
+        CancellationToken cancellationToken
+    )
+    {
         var channel = RentChannel();
         var returnToPool = true;
         ChannelConfirmState? confirmState = null;
@@ -94,12 +129,9 @@ public sealed class RabbitMqProducer : IBrokerProducer, IDisposable
                 _declaredExchanges.MarkDeclared(topicOrExchange, exchangeType);
             }
 
-            var body = LinKitMessageJson.SerializeToUtf8Bytes(message);
-
             var properties = channel.CreateBasicProperties();
             properties.Persistent = true;
 
-            var messageType = message.GetType().Name;
             var headerDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
             {
                 [MessageHeaderNames.MessageType] = messageType,

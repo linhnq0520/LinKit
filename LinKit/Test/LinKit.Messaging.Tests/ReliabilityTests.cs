@@ -600,6 +600,83 @@ public sealed class ReliabilityTests
     }
 
     [Fact]
+    public async Task CacheConcurrentWritesNeverExceedCapacity()
+    {
+        var cache = new InMemoryCacheProvider(maxCapacity: 16);
+
+        await Task.WhenAll(
+            Enumerable
+                .Range(0, 500)
+                .Select(index =>
+                    Task.Run(() => cache.SetAsync($"key-{index}", index).AsTask())
+                )
+        );
+
+        Assert.True(cache.Count <= 16, $"Cache held {cache.Count} entries.");
+    }
+
+    [Fact]
+    public async Task CachePrefixInvalidationRejectsAnInFlightFactoryForAnUncachedKey()
+    {
+        var cache = new InMemoryCacheProvider();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        Task<string> pending = cache
+            .GetOrCreateAsync(
+                "orders:1",
+                async _ =>
+                {
+                    started.SetResult();
+                    return await release.Task;
+                }
+            )
+            .AsTask();
+
+        await started.Task;
+        // The key is not in the cache yet; only the flight knows about it.
+        await cache.RemoveByPrefixAsync("orders:");
+        release.SetResult("stale");
+
+        Assert.Equal("stale", await pending);
+        var (found, _) = await cache.TryGetAsync<string>("orders:1");
+        Assert.False(found);
+    }
+
+    [Fact]
+    public async Task HybridCachePrefixInvalidationRejectsAnInFlightFactoryForAnUncachedKey()
+    {
+        using var cache = new HybridRedisCacheProvider(
+            new LinKitRedisOptions { Enabled = false }
+        );
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        Task<string> pending = cache
+            .GetOrCreateAsync(
+                "orders:2",
+                async _ =>
+                {
+                    started.SetResult();
+                    return await release.Task;
+                }
+            )
+            .AsTask();
+
+        await started.Task;
+        await cache.RemoveByPrefixAsync("orders:");
+        release.SetResult("stale");
+
+        Assert.Equal("stale", await pending);
+        var (found, _) = await cache.TryGetAsync<string>("orders:2");
+        Assert.False(found);
+    }
+
+    [Fact]
     public async Task CacheExpiresWithFakeTime()
     {
         var time = new FakeTimeProvider();

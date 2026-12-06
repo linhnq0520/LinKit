@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <EmitCompilerGeneratedFiles Condition="'$(DesignTimeBuild)' != 'true'">true</EmitCompilerGeneratedFiles>
+    <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)\obj\$(Configuration)\$(TargetFramework)\generated</CompilerGeneratedFilesOutputPath>
+    <UserSecretsId>linkit-commerce-sample</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The bundle is the profile a monolith should start from; the broker client is opt-in. -->
+    <ProjectReference Include="..\..\LinKit.Engine.Monolith\LinKit.Engine.Monolith.csproj" />
+    <ProjectReference Include="..\..\LinKit.Messaging.RabbitMQ\LinKit.Messaging.RabbitMQ.csproj" />
+    <!-- Analyzers do not flow through ProjectReference; declare the generators explicitly. -->
+    <ProjectReference
+      Include="..\..\LinKit.Generator\LinKit.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+    <ProjectReference
+      Include="..\..\LinKit.Data.Generator\LinKit.Data.Generator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Swashbuckle.AspNetCore" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="BackgroundJobsConfig.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Knowledge\**\*.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

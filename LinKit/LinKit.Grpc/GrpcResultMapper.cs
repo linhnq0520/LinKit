@@ -18,7 +18,7 @@ public static class GrpcResultMapper
         ArgumentNullException.ThrowIfNull(exception);
 
         var message = GetErrorMessage(exception);
-        var errorCode = exception.StatusCode.ToString();
+        var errorCode = GetErrorCode(exception);
 
         return exception.StatusCode switch
         {
@@ -43,7 +43,7 @@ public static class GrpcResultMapper
         ArgumentNullException.ThrowIfNull(exception);
 
         var message = GetErrorMessage(exception);
-        var errorCode = exception.StatusCode.ToString();
+        var errorCode = GetErrorCode(exception);
 
         return exception.StatusCode switch
         {
@@ -69,5 +69,23 @@ public static class GrpcResultMapper
 
         var detail = exception.Status.Detail;
         return string.IsNullOrWhiteSpace(detail) ? exception.Message : detail;
+    }
+
+    /// <summary>
+    /// Returns the machine readable error code: the server-provided <c>linkit-error-code</c> trailer when present,
+    /// otherwise the gRPC status name. The trailer lets a server return a domain code without changing the transport
+    /// status.
+    /// </summary>
+    /// <param name="exception">Transport exception.</param>
+    /// <returns>The error code carried by the result.</returns>
+    public static string GetErrorCode(RpcException exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        var fromTrailer = exception.Trailers?.GetValue("linkit-error-code");
+        if (!string.IsNullOrWhiteSpace(fromTrailer))
+            return fromTrailer;
+
+        return exception.StatusCode.ToString();
     }
 }

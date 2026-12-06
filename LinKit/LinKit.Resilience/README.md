@@ -94,3 +94,10 @@ Every overload accepts a `TimeProvider`, so tests can drive delays and the break
 ## License
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
+
+## Reliability hardening
+
+- The circuit breaker records one failure per operation instead of one per attempt, so a retryable operation no longer opens the breaker mid-retry and masks the original exception with `CircuitBreakerOpenException`.
+- `OnFailure` accepts the generation captured by `CanExecute`; a stale failure cannot reopen a breaker that a newer probe closed.
+- Retry jitter is applied after the cap, so callers no longer synchronize at exactly `MaxRetryDelay`.
+- `ResilienceOptions.RetryAfter` lets a server-directed delay replace the computed backoff.

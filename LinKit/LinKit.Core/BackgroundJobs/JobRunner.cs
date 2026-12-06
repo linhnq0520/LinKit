@@ -10,10 +10,15 @@ namespace LinKit.Core.BackgroundJobs;
 /// </summary>
 /// <param name="config">Configuration of the job this runner owns.</param>
 /// <param name="sp">Root provider used to create one scope per execution.</param>
-public class JobRunner(JobConfig config, IServiceProvider sp)
+/// <param name="timeProvider">Clock used for scheduling delays; defaults to the provider's registration or the system clock.</param>
+public class JobRunner(JobConfig config, IServiceProvider sp, TimeProvider? timeProvider = null)
 {
+    /// <summary>Maximum time to wait in a single <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> call.</summary>
+    private static readonly TimeSpan MaxWaitChunk = TimeSpan.FromDays(1);
+
     private readonly IServiceProvider _serviceProvider = sp;
     private readonly ILogger<JobRunner>? _logger = sp.GetService<ILogger<JobRunner>>();
+    private readonly TimeProvider _time = timeProvider ?? sp.GetService<TimeProvider>() ?? TimeProvider.System;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _lifecycleLock = new();
     private readonly object _executionLock = new();
@@ -221,7 +226,14 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
         }
     }
 
-    private async Task ExecuteJobLogicAsync()
+    /// <summary>
+    /// Starts one scheduled execution. The permit acquired by the caller is released by the execution itself, which
+    /// keeps the limiter balanced even when the runner is shutting down.
+    /// </summary>
+    private void StartExecution(SemaphoreSlim limiter) =>
+        _ = TrackExecution(() => ExecuteJobLogicAsync(limiter));
+
+    private async Task ExecuteJobLogicAsync(SemaphoreSlim limiter)
     {
         string executionId = Guid.NewGuid().ToString("N");
         _logger?.LogDebug(
@@ -247,7 +259,7 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
         }
         finally
         {
-            _parallelLimiter?.Release();
+            limiter.Release();
         }
     }
 
@@ -289,14 +301,24 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
                 "Job [{Job}] configured to RunOnStart. Executing immediately.",
                 CurrentConfig.Name
             );
+            SemaphoreSlim limiter = _parallelLimiter!;
+            bool acquired = false;
             try
             {
-                await _parallelLimiter!.WaitAsync(_cts.Token);
-                _ = TrackExecution(() => Task.Run(ExecuteJobLogicAsync));
+                await limiter.WaitAsync(_cts.Token);
+                acquired = true;
+                StartExecution(limiter);
+                acquired = false; // ownership moved to the execution, which releases the permit.
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (acquired)
+                    limiter.Release();
+            }
             catch (Exception ex)
             {
+                if (acquired)
+                    limiter.Release();
                 _logger?.LogError(
                     ex,
                     "Error executing RunOnStart for job {Job}",
@@ -309,29 +331,27 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
         {
             try
             {
-                TimeSpan delay = Scheduler.GetNextDelay(CurrentConfig);
+                TimeSpan delay = Scheduler.GetNextDelay(
+                    CurrentConfig,
+                    _time.GetUtcNow().UtcDateTime,
+                    _logger
+                );
 
-                if (delay.TotalMilliseconds < 0)
-                {
-                    delay = TimeSpan.Zero;
-                }
-
-                if (delay > TimeSpan.FromDays(40))
-                {
-                    _logger?.LogWarning(
-                        "Calculated delay for job [{Job}] is unusually long ({Delay}). Capping at 5 minutes.",
-                        CurrentConfig.Name,
-                        delay
-                    );
-                    delay = TimeSpan.FromMinutes(5);
-                }
-
-                _logger?.LogInformation(
+                _logger?.LogDebug(
                     "Job [{Job}] will run next in {Delay}.",
                     CurrentConfig.Name,
                     delay
                 );
-                await Task.Delay(delay, _cts.Token);
+
+                // Never shorten the semantic delay: chunk long waits instead of turning a far-future run into a
+                // five-minute poll. Task.Delay also stops immediately when the runner is cancelled.
+                while (delay > MaxWaitChunk)
+                {
+                    await Task.Delay(MaxWaitChunk, _time, _cts.Token);
+                    delay -= MaxWaitChunk;
+                }
+
+                await Task.Delay(delay, _time, _cts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -343,17 +363,25 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
                 break;
             }
 
+            SemaphoreSlim limiter = _parallelLimiter!;
+            bool acquired = false;
             try
             {
-                await _parallelLimiter!.WaitAsync(_cts.Token);
-                _ = TrackExecution(() => Task.Run(ExecuteJobLogicAsync));
+                await limiter.WaitAsync(_cts.Token);
+                acquired = true;
+                StartExecution(limiter);
+                acquired = false; // ownership moved to the execution, which releases the permit.
             }
             catch (OperationCanceledException)
             {
+                if (acquired)
+                    limiter.Release();
                 break;
             }
             catch (Exception ex)
             {
+                if (acquired)
+                    limiter.Release();
                 _logger?.LogError(
                     ex,
                     "Error scheduling job execution for {Job}",
@@ -361,7 +389,7 @@ public class JobRunner(JobConfig config, IServiceProvider sp)
                 );
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(30), _cts.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(30), _time, _cts.Token);
                 }
                 catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                 {

@@ -4,6 +4,8 @@ LinKit is a modular .NET toolkit that uses Roslyn source generators to reduce re
 
 > Source generation is a design approach, not a blanket guarantee of zero reflection, exactly-once messaging, or Native AOT compatibility. See each package guide and the [architecture guide](./ARCHITECTURE_AND_CODEGEN_GUIDE.md) for concrete behavior and limitations.
 
+The current best-practice assessment (architecture, AOT, async, DI, security, performance, testing and packaging) is published as a self-contained report: [docs/reports/linkit-best-practices.html](../docs/reports/linkit-best-practices.html).
+
 ## Supported targets
 
 Runtime libraries target .NET 8, .NET 9, and .NET 10 unless a package/project states otherwise. The Roslyn generators target `netstandard2.0`. The Native AOT smoke application currently targets .NET 10; it does not certify every package, provider, operating system, or application composition.

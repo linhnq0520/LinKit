@@ -287,7 +287,7 @@ using System.Threading.Tasks;
 
             return _connection.StartConsumingAsync(""{queueName}"", async (routingKey, body, headers) =>
             {{
-                using var scope = _serviceProvider.CreateScope();
+                await using var scope = _serviceProvider.CreateAsyncScope();
                 using var consumeScope = global::LinKit.Core.Messaging.MessageConsumeInterceptors.Enter(scope.ServiceProvider, headers);
                 var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
 

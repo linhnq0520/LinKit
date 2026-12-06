@@ -123,3 +123,11 @@ The coordinator uses statically typed generic contracts; validate serialization 
 ## License
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
+
+## Reliability hardening
+
+- `InMemorySagaRepository.FindByCorrelationIdAsync` returns a detached copy (and a copy of `CompensatedSteps`), so two workers cannot share one instance and pass the optimistic-version check with lost updates.
+
+### Custom saga state
+
+- `SagaData` implements `ICloneable` with a reflection-free `MemberwiseClone`. A custom `ISagaData` implementation must implement `ICloneable`; the in-memory repository throws a clear error instead of handing out a shared instance (keeps the path Native AOT safe).

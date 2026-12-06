@@ -117,6 +117,74 @@ public sealed class TypedDataQueryTests
                 joined.OrderBy(row => row.Product)
             );
 
+            var threeTables = await products
+                .Query()
+                .InnerJoin(
+                    categories,
+                    (product, joinedCategory) => product.CategoryId.Equal(joinedCategory.Id)
+                )
+                .InnerJoin(
+                    products,
+                    (product, _, sameProduct) =>
+                        product.Id.Equal(sameProduct.Id) & sameProduct.Price >= 10m
+                )
+                .Where((_, joinedCategory, __) => joinedCategory.Name == "Provider Books")
+                .OrderBy((_, __, sameProduct) => sameProduct.Name)
+                .Select(
+                    (product, joinedCategory, _) =>
+                        new Projection<TypedQueryProductCategory>(
+                            [product.Name, joinedCategory.Name],
+                            reader => new TypedQueryProductCategory(
+                                DbValues.Read<string>(reader, 0),
+                                DbValues.Read<string>(reader, 1)
+                            )
+                        )
+                )
+                .ToListAsync();
+            Assert.Equal(
+                [
+                    new TypedQueryProductCategory("Provider Alpha", "Provider Books"),
+                    new TypedQueryProductCategory("Provider Beta", "Provider Books"),
+                ],
+                threeTables
+            );
+
+            var fourTables = await products
+                .Query()
+                .InnerJoin(
+                    categories,
+                    (product, joinedCategory) => product.CategoryId.Equal(joinedCategory.Id)
+                )
+                .InnerJoin(
+                    products,
+                    (product, _, sameProduct) => product.Id.Equal(sameProduct.Id)
+                )
+                .InnerJoin(
+                    categories,
+                    (product, _, __, secondCategory) =>
+                        product.CategoryId.Equal(secondCategory.Id)
+                )
+                .GroupBy((_, __, ___, secondCategory) => [secondCategory.Name])
+                .Having((_, __, sameProduct, ___) =>
+                    Sql.Sum(sameProduct.Price).GreaterThanOrEqual(10m)
+                )
+                .Select(
+                    (_, __, sameProduct, secondCategory) =>
+                        new Projection<TypedQueryCategoryTotalWithName>(
+                            [secondCategory.Name, Sql.Count(), Sql.Sum(sameProduct.Price)],
+                            reader => new TypedQueryCategoryTotalWithName(
+                                DbValues.Read<string?>(reader, 0),
+                                DbValues.Read<long>(reader, 1),
+                                DbValues.Read<decimal?>(reader, 2)
+                            )
+                        )
+                )
+                .ToListAsync();
+            Assert.Equal(
+                new TypedQueryCategoryTotalWithName("Provider Books", 2, 32m),
+                Assert.Single(fourTables)
+            );
+
             var aggregates = await products
                 .Query()
                 .WhereExists(

@@ -69,3 +69,8 @@ The message header key is `linkit-tenant-id` (`MessageHeaderNames.TenantId`). `T
 ## License
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
+
+## Reliability hardening
+
+- A message without a tenant no longer opens an empty tenant scope: `Require()` fails loudly instead of returning `TenantId = ""` and writing unpartitioned rows.
+- Tenant headers must be strings; values are trimmed and validated (`[A-Za-z0-9._:-]`, at most 128 characters), so a `byte[]` header cannot become the literal `"System.Byte[]"`.

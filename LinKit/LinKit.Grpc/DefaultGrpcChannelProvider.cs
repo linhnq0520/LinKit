@@ -17,6 +17,7 @@ public class DefaultGrpcChannelProvider : IGrpcChannelProvider, IDisposable
     private readonly ConcurrentDictionary<Type, ChannelEntry> _channels = new();
     private readonly string _baseAddress;
     private readonly int _maxChannels;
+    private readonly Lazy<GrpcChannelOptions> _channelOptions;
     private long _useCounter;
     private int _disposed;
 
@@ -38,6 +39,29 @@ public class DefaultGrpcChannelProvider : IGrpcChannelProvider, IDisposable
 
         _baseAddress = baseAddress;
         _maxChannels = maxChannels;
+        _channelOptions = new Lazy<GrpcChannelOptions>(static () => new GrpcChannelOptions());
+    }
+
+    /// <summary>Creates a provider from the shared gRPC client options.</summary>
+    /// <param name="baseAddress">Absolute HTTP(S) endpoint shared by every client type.</param>
+    /// <param name="options">Channel ceiling and channel configuration callback.</param>
+    /// <exception cref="ArgumentException"><paramref name="baseAddress"/> is empty or whitespace.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="LinKitGrpcOptions.MaxChannels"/> is not positive.</exception>
+    public DefaultGrpcChannelProvider(string baseAddress, LinKitGrpcOptions options)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseAddress);
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+
+        _baseAddress = baseAddress;
+        _maxChannels = options.MaxChannels;
+        _channelOptions = new Lazy<GrpcChannelOptions>(() =>
+        {
+            var channelOptions = new GrpcChannelOptions();
+            options.ConfigureChannel?.Invoke(channelOptions);
+            return channelOptions;
+        });
     }
 
     /// <summary>The number of channels currently cached.</summary>
@@ -54,11 +78,13 @@ public class DefaultGrpcChannelProvider : IGrpcChannelProvider, IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
+        GrpcChannelOptions channelOptions = _channelOptions.Value;
         var entry = _channels.AddOrUpdate(
             typeof(TClient),
-            static (_, address) => new ChannelEntry(GrpcChannel.ForAddress(address)),
-            static (_, existing, address) => existing.RecreateIfShutdown(address),
-            _baseAddress
+            static (_, state) =>
+                new ChannelEntry(GrpcChannel.ForAddress(state.Address, state.Options)),
+            static (_, existing, state) => existing.RecreateIfShutdown(state.Address, state.Options),
+            (Address: _baseAddress, Options: channelOptions)
         );
 
         // Strictly increasing stamps keep eviction deterministic even when several entries are created within one tick.
@@ -129,7 +155,7 @@ public class DefaultGrpcChannelProvider : IGrpcChannelProvider, IDisposable
         /// never receives a dead channel. The double check keeps concurrent callers from building (and leaking)
         /// two replacement channels.
         /// </summary>
-        public ChannelEntry RecreateIfShutdown(string address)
+        public ChannelEntry RecreateIfShutdown(string address, GrpcChannelOptions options)
         {
             if (Channel.State != ConnectivityState.Shutdown)
             {
@@ -143,7 +169,7 @@ public class DefaultGrpcChannelProvider : IGrpcChannelProvider, IDisposable
                     return this;
                 }
 
-                var replacement = GrpcChannel.ForAddress(address);
+                var replacement = GrpcChannel.ForAddress(address, options);
                 var previous = Channel;
                 Channel = replacement;
                 previous.Dispose();

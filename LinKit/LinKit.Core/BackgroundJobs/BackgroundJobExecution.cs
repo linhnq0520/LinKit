@@ -6,6 +6,9 @@ namespace LinKit.Core.BackgroundJobs;
 
 internal static class BackgroundJobExecution
 {
+    /// <summary>Upper bound for a persisted error message, so a long stack trace cannot overflow a history column.</summary>
+    private const int MaxHistoryErrorMessageLength = 4000;
+
     public static async Task ExecuteAsync(
         JobConfig config,
         string embeddedData,
@@ -80,7 +83,12 @@ internal static class BackgroundJobExecution
         catch (Exception ex)
         {
             history.IsSuccess = false;
-            history.ErrorMessage = ex.ToString();
+            // Keep the stack trace for diagnostics but bound it: a history column may be far shorter than ToString().
+            string detail = ex.ToString();
+            history.ErrorMessage =
+                detail.Length > MaxHistoryErrorMessageLength
+                    ? detail[..MaxHistoryErrorMessageLength]
+                    : detail;
             logger?.LogError(
                 ex,
                 "Error executing job instance for {Job} (ExecutionId: {ExecutionId})",
@@ -91,24 +99,33 @@ internal static class BackgroundJobExecution
         finally
         {
             history.EndTime = DateTime.UtcNow;
-            try
+
+            // Resolve the history logger only when history is enabled: GetService would otherwise build the whole
+            // scoped dependency graph (often a DbContext) for every execution.
+            if (config.IsLogHistory)
             {
-                var historyLogger = scope.ServiceProvider.GetService<IJobHistoryLogger>();
-                if (historyLogger != null && config.IsLogHistory)
+                try
                 {
-                    // Host shutdown cancels the job token; history must still be persisted.
-                    using var logCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    await historyLogger.LogAsync(history, logCts.Token);
+                    // A fresh scope keeps the history write out of the handler's (possibly faulted) unit of work, so
+                    // the record survives exactly when the handler failed.
+                    await using AsyncServiceScope historyScope = serviceProvider.CreateAsyncScope();
+                    var historyLogger = historyScope.ServiceProvider.GetService<IJobHistoryLogger>();
+                    if (historyLogger != null)
+                    {
+                        // Host shutdown cancels the job token; history must still be persisted.
+                        using var logCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        await historyLogger.LogAsync(history, logCts.Token);
+                    }
                 }
-            }
-            catch (Exception exLog)
-            {
-                logger?.LogError(
-                    exLog,
-                    "Error saving job history for {Job} (ExecutionId: {ExecutionId})",
-                    config.Name,
-                    executionId
-                );
+                catch (Exception exLog)
+                {
+                    logger?.LogError(
+                        exLog,
+                        "Error saving job history for {Job} (ExecutionId: {ExecutionId})",
+                        config.Name,
+                        executionId
+                    );
+                }
             }
         }
     }

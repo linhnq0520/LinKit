@@ -21,9 +21,12 @@ namespace LinKit.Messaging.RabbitMQ;
 /// An existing queue is attached as-is (probed with <c>QueueDeclarePassive</c>) instead of being redeclared, so a queue
 /// created elsewhere with different arguments does not fail with <c>PRECONDITION_FAILED</c>. Failed handler calls follow
 /// <see cref="RabbitMqRetryPolicy.DecideFailureAction"/>: the message is requeued, republished to its own queue for
-/// another attempt, or dead-lettered once <see cref="RabbitMqOptions.MaxRetryAttempts"/> is exhausted. Retries are
-/// published through the default exchange so other queues bound to the same exchange do not receive duplicates, and the
-/// original routing key is preserved in the <c>x-linkit-original-routing-key</c> header.
+/// another attempt, or dead-lettered once <see cref="RabbitMqOptions.MaxRetryAttempts"/> is exhausted.
+/// </para>
+/// <para>
+/// The consumer is supervised: when the channel or the connection shuts down (broker restart, network partition) the
+/// wait completes and the channel is recreated with a bounded backoff. Without that supervisor the hosted service keeps
+/// running while the queue silently stops being consumed.
 /// </para>
 /// </remarks>
 public sealed class RabbitMqConnection : IBrokerConnection
@@ -34,6 +37,7 @@ public sealed class RabbitMqConnection : IBrokerConnection
     private readonly bool _requeueOnFailure;
     private readonly int _maxRetryAttempts;
     private readonly string? _deadLetterExchange;
+    private readonly TimeSpan _confirmTimeout;
 
     /// <summary>Creates the consumer with the delivery settings taken from <see cref="RabbitMqOptions"/>.</summary>
     /// <param name="connectionFactory">Factory that supplies the shared AMQP connection.</param>
@@ -54,6 +58,7 @@ public sealed class RabbitMqConnection : IBrokerConnection
         _deadLetterExchange = string.IsNullOrWhiteSpace(options?.Value.DeadLetterExchange)
             ? null
             : options!.Value.DeadLetterExchange;
+        _confirmTimeout = options?.Value.PublisherConfirmTimeout ?? TimeSpan.FromSeconds(5);
     }
 
     private static bool QueueExists(IConnection connection, string queueName)
@@ -84,6 +89,9 @@ public sealed class RabbitMqConnection : IBrokerConnection
         }
     }
 
+    private static TimeSpan RetryBackoff(int attempt) =>
+        TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, Math.Min(Math.Max(attempt, 0), 5))));
+
     /// <summary>
     /// Starts consuming from <paramref name="queueName"/> only, using the configured prefetch, a durable queue and topic
     /// exchange defaults.
@@ -92,7 +100,6 @@ public sealed class RabbitMqConnection : IBrokerConnection
     /// <param name="onMessageReceived">Handler invoked per message with the routing key, body and headers.</param>
     /// <param name="stoppingToken">Token that stops the consumer and closes the channel.</param>
     /// <returns>A task that completes when the consumer has stopped.</returns>
-    /// <inheritdoc cref="StartConsumingAsync(string, string?, string, IEnumerable{string}?, Func{string, ReadOnlyMemory{byte}, IReadOnlyDictionary{string, object}, Task}, CancellationToken, ushort, bool, bool, bool, IDictionary{string, object?}?)" path="/exception"/>
     public Task StartConsumingAsync(
         string queueName,
         Func<
@@ -161,14 +168,111 @@ public sealed class RabbitMqConnection : IBrokerConnection
             effectivePrefetch
         );
 
+        int failures = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await ConsumeOnceAsync(
+                        queueName,
+                        exchangeName,
+                        exchangeType,
+                        routingKeys,
+                        onMessageReceived,
+                        stoppingToken,
+                        effectivePrefetch,
+                        durable,
+                        exclusive,
+                        autoDelete,
+                        queueArguments
+                    )
+                    .ConfigureAwait(false);
+
+                failures = 0;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (stoppingToken.IsCancellationRequested)
+                    break;
+
+                failures++;
+                TimeSpan delay = RetryBackoff(failures);
+                _logger?.LogError(
+                    ex,
+                    "RabbitMQ consumer for queue '{QueueName}' stopped unexpectedly; reconnecting in {Delay}.",
+                    queueName,
+                    delay
+                );
+
+                try
+                {
+                    await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    private async Task ConsumeOnceAsync(
+        string queueName,
+        string? exchangeName,
+        string exchangeType,
+        IEnumerable<string>? routingKeys,
+        Func<
+            string,
+            ReadOnlyMemory<byte>,
+            IReadOnlyDictionary<string, object>,
+            Task
+        > onMessageReceived,
+        CancellationToken stoppingToken,
+        ushort effectivePrefetch,
+        bool durable,
+        bool exclusive,
+        bool autoDelete,
+        IDictionary<string, object?>? queueArguments
+    )
+    {
         var connection = _connectionFactory.GetConnection();
         var channel = connection.CreateModel();
         // IModel is not thread-safe; concurrent Received handlers must serialize every channel operation.
         using var channelLock = new SemaphoreSlim(1, 1);
         string actualQueueName = queueName ?? string.Empty;
+        var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        EventHandler<ShutdownEventArgs> onModelShutdown = (_, args) =>
+        {
+            _logger?.LogWarning(
+                "RabbitMQ consumer channel for queue '{QueueName}' shut down ({ReplyCode}: {ReplyText}).",
+                actualQueueName,
+                args.ReplyCode,
+                args.ReplyText
+            );
+            shutdown.TrySetResult();
+        };
+        EventHandler<ShutdownEventArgs> onConnectionShutdown = (_, args) =>
+        {
+            _logger?.LogWarning(
+                "RabbitMQ connection shut down while consuming '{QueueName}' ({ReplyCode}: {ReplyText}).",
+                actualQueueName,
+                args.ReplyCode,
+                args.ReplyText
+            );
+            shutdown.TrySetResult();
+        };
+
         try
         {
             channel.BasicQos(0, effectivePrefetch, false);
+            // Publisher confirms are required for retry/dead-letter publishes: without them an unroutable message is
+            // dropped by the broker while the original is acked.
+            channel.ConfirmSelect();
 
             if (!string.IsNullOrWhiteSpace(exchangeName))
             {
@@ -250,6 +354,9 @@ public sealed class RabbitMqConnection : IBrokerConnection
                 }
             }
 
+            channel.ModelShutdown += onModelShutdown;
+            connection.ConnectionShutdown += onConnectionShutdown;
+
             var consumer = new AsyncEventingBasicConsumer(channel);
 
             consumer.Received += async (_, ea) =>
@@ -303,6 +410,10 @@ public sealed class RabbitMqConnection : IBrokerConnection
                         channelLock.Release();
                     }
                 }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    // Shutdown, not a message failure: leave the delivery unacked so the broker requeues it on close.
+                }
                 catch (Exception ex)
                 {
                     _logger?.LogError(
@@ -312,7 +423,16 @@ public sealed class RabbitMqConnection : IBrokerConnection
                         effectiveRoutingKey
                     );
 
-                    await HandleFailureAsync(ea, headers, effectiveRoutingKey);
+                    await HandleFailureAsync(
+                            channel,
+                            channelLock,
+                            ea,
+                            headers,
+                            effectiveRoutingKey,
+                            actualQueueName,
+                            stoppingToken
+                        )
+                        .ConfigureAwait(false);
                 }
             };
 
@@ -324,9 +444,9 @@ public sealed class RabbitMqConnection : IBrokerConnection
 
             try
             {
-                await Task.Delay(Timeout.Infinite, stoppingToken);
+                await Task.WhenAny(Task.Delay(Timeout.Infinite, stoppingToken), shutdown.Task)
+                    .ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
             finally
             {
                 try
@@ -335,7 +455,7 @@ public sealed class RabbitMqConnection : IBrokerConnection
                         "Stopping RabbitMQ consumer for queue '{QueueName}'...",
                         actualQueueName
                     );
-                    await channelLock.WaitAsync();
+                    await channelLock.WaitAsync().ConfigureAwait(false);
                     try
                     {
                         if (channel.IsOpen)
@@ -343,7 +463,6 @@ public sealed class RabbitMqConnection : IBrokerConnection
                             channel.BasicCancel(consumerTag);
                             channel.Close();
                         }
-                        channel.Dispose();
                     }
                     finally
                     {
@@ -360,125 +479,186 @@ public sealed class RabbitMqConnection : IBrokerConnection
                 }
             }
         }
-        catch
+        finally
+        {
+            channel.ModelShutdown -= onModelShutdown;
+            connection.ConnectionShutdown -= onConnectionShutdown;
+            channel.Dispose();
+            shutdown.TrySetResult();
+        }
+    }
+
+    private async Task HandleFailureAsync(
+        IModel channel,
+        SemaphoreSlim channelLock,
+        BasicDeliverEventArgs ea,
+        IReadOnlyDictionary<string, object> headers,
+        string originalRoutingKey,
+        string actualQueueName,
+        CancellationToken stoppingToken
+    )
+    {
+        var attemptCount = RabbitMqRetryPolicy.GetAttemptCount(headers);
+        var action = RabbitMqRetryPolicy.DecideFailureAction(
+            attemptCount,
+            _maxRetryAttempts,
+            _requeueOnFailure,
+            _deadLetterExchange is not null
+        );
+
+        if (action == RabbitMqFailureAction.Retry)
         {
             try
             {
-                channel.Dispose();
+                // Backoff before the retry: republishing immediately burns every attempt within milliseconds and gives
+                // a briefly unavailable dependency no recovery window.
+                await Task.Delay(RetryBackoff(attemptCount), stoppingToken).ConfigureAwait(false);
             }
-            catch
+            catch (OperationCanceledException)
             {
-                // Ignore disposal errors on a channel that failed during setup
+                return; // shutdown: leave unacked for redelivery
             }
-            throw;
         }
 
-        async Task HandleFailureAsync(
-            BasicDeliverEventArgs ea,
-            IReadOnlyDictionary<string, object> headers,
-            string originalRoutingKey
-        )
+        await channelLock.WaitAsync(stoppingToken).ConfigureAwait(false);
+        try
         {
-            var attemptCount = RabbitMqRetryPolicy.GetAttemptCount(headers);
-            var action = RabbitMqRetryPolicy.DecideFailureAction(
-                attemptCount,
-                _maxRetryAttempts,
-                _requeueOnFailure,
-                _deadLetterExchange is not null
-            );
+            if (!channel.IsOpen)
+                return;
 
-            await channelLock.WaitAsync();
+            if (action == RabbitMqFailureAction.Drop)
+            {
+                _logger?.LogWarning(
+                    "Message from queue '{QueueName}' (RoutingKey: '{RoutingKey}') failed after {Attempts} attempt(s) and will not be requeued; it is dead-lettered by the broker if the queue has a DLX, otherwise dropped.",
+                    actualQueueName,
+                    originalRoutingKey,
+                    attemptCount + 1
+                );
+                channel.BasicNack(ea.DeliveryTag, false, false);
+                return;
+            }
+
+            // When retrying, publish directly to the failing consumer queue via the default exchange ("")
+            // so retries do not broadcast duplicate messages to other queues bound to the same exchange.
+            var useDirectQueueRetry =
+                action == RabbitMqFailureAction.Retry && !string.IsNullOrEmpty(actualQueueName);
+            var targetExchange =
+                action == RabbitMqFailureAction.DeadLetter
+                    ? _deadLetterExchange!
+                    : (useDirectQueueRetry ? string.Empty : ea.Exchange);
+            var targetRoutingKey = useDirectQueueRetry ? actualQueueName : originalRoutingKey;
+
+            var properties = channel.CreateBasicProperties();
+            if (ea.BasicProperties is not null)
+            {
+                properties.Persistent = ea.BasicProperties.Persistent;
+                properties.DeliveryMode = ea.BasicProperties.DeliveryMode;
+                properties.CorrelationId = ea.BasicProperties.CorrelationId;
+                properties.ReplyTo = ea.BasicProperties.ReplyTo;
+                properties.MessageId = ea.BasicProperties.MessageId;
+                properties.ContentType = ea.BasicProperties.ContentType;
+                properties.ContentEncoding = ea.BasicProperties.ContentEncoding;
+                properties.Type = ea.BasicProperties.Type;
+                properties.Expiration = ea.BasicProperties.Expiration;
+                properties.Priority = ea.BasicProperties.Priority;
+                properties.Timestamp = ea.BasicProperties.Timestamp;
+            }
+
+            var retryHeaders = ea.BasicProperties?.Headers is null
+                ? new Dictionary<string, object>()
+                : new Dictionary<string, object>(ea.BasicProperties.Headers);
+            retryHeaders[RabbitMqRetryPolicy.AttemptHeader] = attemptCount + 1;
+            if (useDirectQueueRetry && !string.IsNullOrEmpty(originalRoutingKey))
+            {
+                retryHeaders["x-linkit-original-routing-key"] = originalRoutingKey;
+            }
+            properties.Headers = retryHeaders;
+
+            // Correlate basic.return with this publish: publish id travels as a header so it survives brokers that
+            // rewrite MessageId.
+            string publishId = Guid.NewGuid().ToString("N");
+            retryHeaders[PublishIdHeader] = Encoding.UTF8.GetBytes(publishId);
+            bool returned = false;
+            EventHandler<BasicReturnEventArgs> onReturn = (_, args) =>
+            {
+                if (
+                    args.BasicProperties?.Headers is { } returnedHeaders
+                    && returnedHeaders.TryGetValue(PublishIdHeader, out var id)
+                    && id is byte[] bytes
+                    && Encoding.UTF8.GetString(bytes) == publishId
+                )
+                {
+                    returned = true;
+                }
+            };
+            channel.BasicReturn += onReturn;
             try
             {
-                if (!channel.IsOpen)
-                    return;
+                channel.BasicPublish(
+                    exchange: targetExchange,
+                    routingKey: targetRoutingKey,
+                    mandatory: true,
+                    basicProperties: properties,
+                    body: ea.Body
+                );
 
-                if (action == RabbitMqFailureAction.Drop)
+                if (!channel.WaitForConfirms(_confirmTimeout))
                 {
-                    _logger?.LogWarning(
-                        "Message from queue '{QueueName}' (RoutingKey: '{RoutingKey}') failed after {Attempts} attempt(s) and will not be requeued; it is dead-lettered by the broker if the queue has a DLX, otherwise dropped.",
+                    throw new IOException("The broker did not confirm the retry/dead-letter publish.");
+                }
+
+                if (returned)
+                {
+                    // mandatory + basic.return: no queue is bound to the target. Acking would lose the message.
+                    _logger?.LogError(
+                        "Message from queue '{QueueName}' (RoutingKey: '{RoutingKey}') could not be routed to '{Target}' (exchange '{Exchange}'); requeueing the original.",
                         actualQueueName,
                         originalRoutingKey,
-                        attemptCount + 1
+                        targetRoutingKey,
+                        targetExchange
                     );
-                    channel.BasicNack(ea.DeliveryTag, false, false);
+                    channel.BasicNack(ea.DeliveryTag, false, true);
                     return;
                 }
 
-                // When retrying, publish directly to the failing consumer queue via the default exchange ("")
-                // so retries do not broadcast duplicate messages to other queues bound to the same exchange.
-                var useDirectQueueRetry =
-                    action == RabbitMqFailureAction.Retry && !string.IsNullOrEmpty(actualQueueName);
-                var targetExchange =
-                    action == RabbitMqFailureAction.DeadLetter
-                        ? _deadLetterExchange!
-                        : (useDirectQueueRetry ? string.Empty : ea.Exchange);
-                var targetRoutingKey = useDirectQueueRetry ? actualQueueName! : originalRoutingKey;
+                channel.BasicAck(ea.DeliveryTag, false);
 
-                var properties = channel.CreateBasicProperties();
-                if (ea.BasicProperties is not null)
+                if (action == RabbitMqFailureAction.DeadLetter)
                 {
-                    properties.Persistent = ea.BasicProperties.Persistent;
-                    properties.DeliveryMode = ea.BasicProperties.DeliveryMode;
-                    properties.CorrelationId = ea.BasicProperties.CorrelationId;
-                    properties.ReplyTo = ea.BasicProperties.ReplyTo;
-                    properties.MessageId = ea.BasicProperties.MessageId;
-                    properties.ContentType = ea.BasicProperties.ContentType;
-                    properties.ContentEncoding = ea.BasicProperties.ContentEncoding;
-                    properties.Type = ea.BasicProperties.Type;
-                }
-
-                var retryHeaders = ea.BasicProperties?.Headers is null
-                    ? new Dictionary<string, object>()
-                    : new Dictionary<string, object>(ea.BasicProperties.Headers);
-                retryHeaders[RabbitMqRetryPolicy.AttemptHeader] = attemptCount + 1;
-                if (useDirectQueueRetry && !string.IsNullOrEmpty(originalRoutingKey))
-                {
-                    retryHeaders["x-linkit-original-routing-key"] = originalRoutingKey;
-                }
-                properties.Headers = retryHeaders;
-
-                try
-                {
-                    channel.BasicPublish(
-                        exchange: targetExchange,
-                        routingKey: targetRoutingKey,
-                        basicProperties: properties,
-                        body: ea.Body
-                    );
-                    channel.BasicAck(ea.DeliveryTag, false);
-
-                    if (action == RabbitMqFailureAction.DeadLetter)
-                    {
-                        _logger?.LogWarning(
-                            "Message from queue '{QueueName}' (RoutingKey: '{RoutingKey}') exhausted {MaxAttempts} retry attempt(s); dead-lettered to exchange '{DeadLetterExchange}'.",
-                            actualQueueName,
-                            originalRoutingKey,
-                            _maxRetryAttempts,
-                            _deadLetterExchange
-                        );
-                    }
-                }
-                catch (Exception publishEx)
-                {
-                    // Keep at-least-once: if the retry/DLX publish fails, requeue the original instead of losing it.
-                    _logger?.LogError(
-                        publishEx,
-                        "Failed to {Action} message from queue '{QueueName}' (RoutingKey: '{RoutingKey}'); requeueing the original.",
-                        action == RabbitMqFailureAction.DeadLetter ? "dead-letter" : "retry",
+                    _logger?.LogWarning(
+                        "Message from queue '{QueueName}' (RoutingKey: '{RoutingKey}') exhausted {MaxAttempts} retry attempt(s); dead-lettered to exchange '{DeadLetterExchange}'.",
                         actualQueueName,
-                        originalRoutingKey
+                        originalRoutingKey,
+                        _maxRetryAttempts,
+                        _deadLetterExchange
                     );
-                    if (channel.IsOpen)
-                    {
-                        channel.BasicNack(ea.DeliveryTag, false, true);
-                    }
+                }
+            }
+            catch (Exception publishEx)
+            {
+                // Keep at-least-once: if the retry/DLX publish fails, requeue the original instead of losing it.
+                _logger?.LogError(
+                    publishEx,
+                    "Failed to {Action} message from queue '{QueueName}' (RoutingKey: '{RoutingKey}'); requeueing the original.",
+                    action == RabbitMqFailureAction.DeadLetter ? "dead-letter" : "retry",
+                    actualQueueName,
+                    originalRoutingKey
+                );
+                if (channel.IsOpen)
+                {
+                    channel.BasicNack(ea.DeliveryTag, false, true);
                 }
             }
             finally
             {
-                channelLock.Release();
+                channel.BasicReturn -= onReturn;
             }
         }
+        finally
+        {
+            channelLock.Release();
+        }
     }
+
+    private const string PublishIdHeader = "x-linkit-publish-id";
 }

@@ -42,8 +42,23 @@ public sealed class RabbitMqConnectionFactory : IDisposable
             AutomaticRecoveryEnabled = true,
             TopologyRecoveryEnabled = true,
             NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
+            ConsumerDispatchConcurrency = options.Value.DispatchConcurrency,
+            RequestedHeartbeat = options.Value.RequestedHeartbeat,
         };
+
+        if (options.Value.UseTls)
+        {
+            _factory.Ssl.Enabled = true;
+            _factory.Ssl.ServerName = options.Value.HostName;
+            _factory.Ssl.Version = System.Security.Authentication.SslProtocols.Tls12
+                | System.Security.Authentication.SslProtocols.Tls13;
+        }
     }
+
+    /// <summary>Whether the factory currently holds an open connection, without creating one.</summary>
+    /// <remarks>Health checks use this instead of <see cref="GetConnection"/> so a broker outage cannot block the
+    /// health endpoint on a synchronous connect attempt.</remarks>
+    public bool IsConnected => _connection is { IsOpen: true };
 
     /// <summary>Returns the open connection, connecting (or reconnecting) when necessary.</summary>
     /// <returns>A connection whose <c>IsOpen</c> is <see langword="true"/>.</returns>
@@ -58,22 +73,31 @@ public sealed class RabbitMqConnectionFactory : IDisposable
             if (_connection is { IsOpen: true })
                 return _connection;
 
-            try
-            {
-                _connection?.Dispose();
-            }
-            catch
-            {
-                // Ignore dispose errors on dead connection
-            }
-
             _logger?.LogInformation(
                 "Connecting to RabbitMQ at {HostName}:{Port}...",
                 _factory.HostName,
                 _factory.Port
             );
-            _connection = _factory.CreateConnection();
-            return _connection;
+
+            // Create the replacement before disposing the previous connection: disposing a connection that is still
+            // inside the client's automatic-recovery cycle turns a recoverable blip into a permanent outage.
+            var previous = _connection;
+            var created = _factory.CreateConnection();
+            _connection = created;
+
+            if (previous is not null)
+            {
+                try
+                {
+                    previous.Dispose();
+                }
+                catch
+                {
+                    // Ignore dispose errors on a dead connection.
+                }
+            }
+
+            return created;
         }
     }
 

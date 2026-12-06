@@ -26,7 +26,7 @@ internal sealed class KafkaProducer : IBrokerProducer, IDisposable
         _producer = new ProducerBuilder<string, byte[]>(config).Build();
     }
 
-    public async Task ProduceAsync(
+    public Task ProduceAsync(
         string topicOrExchange,
         string routingKey,
         object message,
@@ -35,9 +35,55 @@ internal sealed class KafkaProducer : IBrokerProducer, IDisposable
     )
     {
         ArgumentNullException.ThrowIfNull(message);
+        return ProduceCoreAsync(
+            topicOrExchange,
+            routingKey,
+            LinKitMessageJson.SerializeToUtf8Bytes(message),
+            headers?.MessageType ?? message.GetType().Name,
+            headers,
+            cancellationToken
+        );
+    }
 
+    /// <inheritdoc/>
+    public Task ProduceAsync(
+        string topicOrExchange,
+        string routingKey,
+        ReadOnlyMemory<byte> payload,
+        MessageHeaders? headers,
+        CancellationToken cancellationToken
+    ) =>
+        ProduceCoreAsync(
+            topicOrExchange,
+            routingKey,
+            AsArray(payload),
+            headers?.MessageType ?? "Json",
+            headers,
+            cancellationToken
+        );
+
+    /// <summary>
+    /// Returns the underlying array when the memory already wraps one, so the outbox path does not copy the payload a
+    /// second time (Kafka's API requires a <c>byte[]</c>).
+    /// </summary>
+    private static byte[] AsArray(ReadOnlyMemory<byte> payload) =>
+        System.Runtime.InteropServices.MemoryMarshal.TryGetArray(payload, out ArraySegment<byte> segment)
+        && segment.Array is not null
+        && segment.Offset == 0
+        && segment.Count == segment.Array.Length
+            ? segment.Array
+            : payload.ToArray();
+
+    private async Task ProduceCoreAsync(
+        string topicOrExchange,
+        string routingKey,
+        byte[] body,
+        string messageType,
+        MessageHeaders? headers,
+        CancellationToken cancellationToken
+    )
+    {
         var kafkaHeaders = new Headers();
-        var messageType = headers?.MessageType ?? message.GetType().Name;
 
         // Ensure linkit standard headers
         kafkaHeaders.Add(MessageHeaderNames.MessageType, Encoding.UTF8.GetBytes(messageType));
@@ -88,7 +134,7 @@ internal sealed class KafkaProducer : IBrokerProducer, IDisposable
         var kafkaMessage = new Message<string, byte[]>
         {
             Key = messageKey,
-            Value = LinKitMessageJson.SerializeToUtf8Bytes(message),
+            Value = body,
             Headers = kafkaHeaders,
             Timestamp = new Timestamp(DateTimeOffset.UtcNow)
         };

@@ -16,7 +16,7 @@ internal sealed class KafkaConnection : IBrokerConnection, IDisposable
 
     private readonly ILogger<KafkaConnection>? _logger;
     private readonly ConsumerConfig _consumerConfig;
-    private static readonly TimeSpan ProcessingRetryDelay = TimeSpan.FromSeconds(1);
+    private readonly TimeSpan _processingRetryDelay;
     private readonly int _maxAttempts;
     private readonly string _dlqSuffix;
     private readonly ProducerConfig _dlqProducerConfig;
@@ -29,6 +29,7 @@ internal sealed class KafkaConnection : IBrokerConnection, IDisposable
         var opt = options.Value;
         _maxAttempts = opt.MaxProcessingAttempts;
         _dlqSuffix = opt.DeadLetterTopicSuffix;
+        _processingRetryDelay = opt.ProcessingRetryDelay;
         _dlqProducerConfig = new ProducerConfig
         {
             BootstrapServers = opt.BootstrapServers,
@@ -41,7 +42,9 @@ internal sealed class KafkaConnection : IBrokerConnection, IDisposable
             GroupId = opt.GroupId,
             AutoOffsetReset = opt.AutoOffsetReset,
             EnableAutoCommit = false,
-            EnableAutoOffsetStore = false
+            EnableAutoOffsetStore = false,
+            MaxPollIntervalMs = opt.MaxPollIntervalMs,
+            SessionTimeoutMs = opt.SessionTimeoutMs,
         };
 
         if (opt.EnableAutoCommit)
@@ -84,29 +87,55 @@ internal sealed class KafkaConnection : IBrokerConnection, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(queueName);
         ArgumentNullException.ThrowIfNull(onMessageReceived);
 
-        return Task.Run(async () =>
-        {
-            using var consumer = new ConsumerBuilder<string, byte[]>(_consumerConfig).Build();
-            consumer.Subscribe(queueName);
-            _logger?.LogInformation("Kafka consumer started. Subscribed to topic: {Topic}", queueName);
-
-            try
-            {
-                TopicPartitionOffset? lastRecord = null;
-                int attempt = 0;
-                while (!stoppingToken.IsCancellationRequested)
+        // A Kafka consumer loop calls the blocking Consume() for its whole lifetime. Task.Run would occupy a thread-pool
+        // thread permanently; LongRunning gives it a dedicated thread instead of starving the pool.
+        return Task.Factory
+            .StartNew(
+                async () =>
                 {
-                    ConsumeResult<string, byte[]>? consumeResult = null;
+                    using var consumer = new ConsumerBuilder<string, byte[]>(_consumerConfig).Build();
+                    consumer.Subscribe(queueName);
+                    _logger?.LogInformation(
+                        "Kafka consumer started. Subscribed to topic: {Topic}",
+                        queueName
+                    );
+
                     try
                     {
-                        consumeResult = consumer.Consume(stoppingToken);
-                    }
-                    catch (ConsumeException ex)
-                    {
-                        _logger?.LogError(ex, "Kafka consume error: {Reason}", ex.Error.Reason);
-                        await Task.Delay(ProcessingRetryDelay, stoppingToken);
-                        continue;
-                    }
+                        TopicPartitionOffset? lastRecord = null;
+                        int attempt = 0;
+                        int consecutiveConsumeErrors = 0;
+                        while (!stoppingToken.IsCancellationRequested)
+                        {
+                            ConsumeResult<string, byte[]>? consumeResult = null;
+                            try
+                            {
+                                consumeResult = consumer.Consume(stoppingToken);
+                                consecutiveConsumeErrors = 0;
+                            }
+                            catch (ConsumeException ex)
+                            {
+                                if (ex.Error.IsFatal)
+                                {
+                                    // Authentication, unknown topic, transport: retrying cannot fix it. Surface the
+                                    // failure instead of spinning at one log line per second forever.
+                                    throw;
+                                }
+
+                                consecutiveConsumeErrors++;
+                                _logger?.LogError(
+                                    ex,
+                                    "Kafka consume error ({Count} consecutive): {Reason}",
+                                    consecutiveConsumeErrors,
+                                    ex.Error.Reason
+                                );
+
+                                if (consecutiveConsumeErrors >= 10)
+                                    throw;
+
+                                await Task.Delay(_processingRetryDelay, stoppingToken);
+                                continue;
+                            }
 
                     if (consumeResult?.Message is null)
                     {
@@ -137,7 +166,7 @@ internal sealed class KafkaConnection : IBrokerConnection, IDisposable
                         () => consumer.Seek(consumeResult.TopicPartitionOffset),
                         consumeResult.Topic,
                         consumeResult.Message.Key,
-                        ProcessingRetryDelay,
+                        _processingRetryDelay,
                         stoppingToken,
                         _logger,
                         attempt,
@@ -160,6 +189,11 @@ internal sealed class KafkaConnection : IBrokerConnection, IDisposable
                     _logger?.LogWarning(ex, "Error while closing Kafka consumer.");
                 }
             }
-        }, CancellationToken.None);
+                },
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default
+            )
+            .Unwrap();
     }
 }

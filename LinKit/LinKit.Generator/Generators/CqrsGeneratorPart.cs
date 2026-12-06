@@ -339,12 +339,22 @@ internal static class CqrsGeneratorPart
         IncrementalValueProvider<string> generatedNamespace
     )
     {
+        // Structural comparer: the tuple holds lists and symbols, whose default equality is reference-based, so without
+        // this every unrelated edit was treated as "changed" and regenerated the mediator. The comparer only reports
+        // equal when every field the generator reads is equal, so a cached run cannot produce stale output.
+        var trackedServices = combined
+            .WithComparer(new CqrsServicesComparer())
+            .WithTrackingName("LinKit.Cqrs.Services");
+
         context.RegisterSourceOutput(
-            combined.Combine(generatedNamespace),
+            trackedServices.Combine(generatedNamespace),
             (spc, source) =>
             {
-                if (!source.Left.Handlers.Any())
-                    return;
+                spc.CancellationToken.ThrowIfCancellationRequested();
+
+                // Emit the mediator even when there are no handlers. A project that only uses [BackgroundJob] still
+                // needs the generated mediator (the job runner injects it), and an empty mediator fails loudly with
+                // HandlerNotFoundException instead of producing a compile error in generated code.
                 ReportDuplicateHandlers(spc, source.Left.Handlers);
                 IReadOnlyList<HandlerInfo> dispatchHandlers = GetUniqueDispatchHandlers(
                     source.Left.Handlers
@@ -406,13 +416,21 @@ internal static class CqrsGeneratorPart
 
                     foreach (var marker in markerSymbols)
                     {
-                        if (marker?.ContainingAssembly != null)
-                        {
-                            CollectClassTypes(
-                                marker.ContainingAssembly.GlobalNamespace,
-                                scannedTypes
-                            );
-                        }
+                        if (marker?.ContainingAssembly is null)
+                            continue;
+
+                        // Types internal to the current assembly can be referenced by generated code (same assembly);
+                        // types from a referenced marker assembly must be public to be referenced at all.
+                        bool sameAssembly = SymbolEqualityComparer.Default.Equals(
+                            marker.ContainingAssembly,
+                            c.SemanticModel.Compilation.Assembly
+                        );
+
+                        CollectClassTypes(
+                            marker.ContainingAssembly.GlobalNamespace,
+                            scannedTypes,
+                            sameAssembly
+                        );
                     }
                     return scannedTypes.ToImmutableArray();
                 }
@@ -420,25 +438,54 @@ internal static class CqrsGeneratorPart
             .SelectMany((symbols, _) => symbols);
     }
 
+    /// <summary>
+    /// Walks every type of an assembly for <see cref="CqrsContextAttribute"/> discovery. Internal types are included
+    /// when the assembly being scanned is the one being compiled (generated code lives in the same assembly); nested
+    /// types are included because handlers are often declared inside a module class. Compiler-generated, abstract and
+    /// static types are skipped: they can never be resolved from the container.
+    /// </summary>
     private static void CollectClassTypes(
         INamespaceSymbol namespaceSymbol,
-        HashSet<INamedTypeSymbol> scannedTypes
+        HashSet<INamedTypeSymbol> scannedTypes,
+        bool includeNonPublic
     )
     {
         foreach (var type in namespaceSymbol.GetTypeMembers())
         {
-            if (
-                type.TypeKind == TypeKind.Class
-                && !type.IsAbstract
-                && type.DeclaredAccessibility == Accessibility.Public
-            )
-            {
-                scannedTypes.Add(type);
-            }
+            CollectType(type, scannedTypes, includeNonPublic);
         }
+
         foreach (var childNamespace in namespaceSymbol.GetNamespaceMembers())
         {
-            CollectClassTypes(childNamespace, scannedTypes);
+            CollectClassTypes(childNamespace, scannedTypes, includeNonPublic);
+        }
+    }
+
+    private static void CollectType(
+        INamedTypeSymbol type,
+        HashSet<INamedTypeSymbol> scannedTypes,
+        bool includeNonPublic
+    )
+    {
+        bool accessible =
+            type.DeclaredAccessibility == Accessibility.Public
+            || (includeNonPublic && type.DeclaredAccessibility == Accessibility.Internal);
+
+        if (
+            type.TypeKind == TypeKind.Class
+            && accessible
+            && !type.IsAbstract
+            && !type.IsStatic
+            && !type.IsImplicitlyDeclared
+        )
+        {
+            scannedTypes.Add(type);
+        }
+
+        // Nested handler classes are common (module -> feature -> handler).
+        foreach (var nested in type.GetTypeMembers())
+        {
+            CollectType(nested, scannedTypes, includeNonPublic);
         }
     }
 
@@ -449,7 +496,8 @@ internal static class CqrsGeneratorPart
     {
         var localHandlers = context.SyntaxProvider.ForAttributeWithMetadataName(
             HandlerAttributeName,
-            (n, _) => n is ClassDeclarationSyntax,
+            // A record can implement a handler interface; ClassDeclarationSyntax does not match it.
+            (n, _) => n is ClassDeclarationSyntax or RecordDeclarationSyntax,
             (c, _) => (INamedTypeSymbol)c.TargetSymbol
         );
 
@@ -1098,4 +1146,97 @@ using System.Threading.Tasks;
         return sb.ToString();
     }
     #endregion
+
+    /// <summary>
+    /// Structural equality for the CQRS pipeline model, so an unrelated edit does not regenerate the mediator.
+    /// Every field the generator reads is compared; symbols use semantic equality and locations compare by file and
+    /// span because each compilation creates new <see cref="Location"/> instances.
+    /// </summary>
+    private sealed class CqrsServicesComparer
+        : IEqualityComparer<(
+            IReadOnlyList<HandlerInfo> Handlers,
+            IReadOnlyList<BehaviorInfo> Behaviors
+        )>
+    {
+        public bool Equals(
+            (IReadOnlyList<HandlerInfo> Handlers, IReadOnlyList<BehaviorInfo> Behaviors) x,
+            (IReadOnlyList<HandlerInfo> Handlers, IReadOnlyList<BehaviorInfo> Behaviors) y
+        )
+        {
+            if (ReferenceEquals(x.Handlers, y.Handlers) && ReferenceEquals(x.Behaviors, y.Behaviors))
+                return true;
+
+            if (x.Handlers.Count != y.Handlers.Count || x.Behaviors.Count != y.Behaviors.Count)
+                return false;
+
+            for (int i = 0; i < x.Handlers.Count; i++)
+            {
+                if (!HandlerEquals(x.Handlers[i], y.Handlers[i]))
+                    return false;
+            }
+
+            for (int i = 0; i < x.Behaviors.Count; i++)
+            {
+                if (!BehaviorEquals(x.Behaviors[i], y.Behaviors[i]))
+                    return false;
+            }
+
+            return true;
+        }
+
+        public int GetHashCode(
+            (IReadOnlyList<HandlerInfo> Handlers, IReadOnlyList<BehaviorInfo> Behaviors) obj
+        ) => (obj.Handlers.Count * 397) ^ obj.Behaviors.Count;
+
+        private static bool HandlerEquals(HandlerInfo x, HandlerInfo y) =>
+            x.HandlerType == y.HandlerType
+            && x.RequestType == y.RequestType
+            && x.ResponseType == y.ResponseType
+            && x.HandlerInterface == y.HandlerInterface
+            && x.IsNotification == y.IsNotification
+            && LocationEquals(x.HandlerLocation, y.HandlerLocation)
+            && SymbolEquals(x.RequestSymbol, y.RequestSymbol)
+            && SymbolEquals(x.ResponseSymbol, y.ResponseSymbol)
+            && SymbolsEqual(x.RequestMarkers, y.RequestMarkers)
+            && StringsEqual(x.SpecificBehaviors, y.SpecificBehaviors);
+
+        private static bool BehaviorEquals(BehaviorInfo x, BehaviorInfo y) =>
+            x.UnboundBehaviorType == y.UnboundBehaviorType
+            && x.Order == y.Order
+            && SymbolEquals(x.TargetType, y.TargetType)
+            && SymbolEquals(x.RequestParameter, y.RequestParameter)
+            && SymbolEquals(x.ResponseParameter, y.ResponseParameter)
+            && SymbolsEqual(x.RequestConstraints, y.RequestConstraints)
+            && SymbolsEqual(x.ResponseConstraints, y.ResponseConstraints);
+
+        private static bool SymbolEquals(ISymbol? x, ISymbol? y) =>
+            SymbolEqualityComparer.Default.Equals(x, y);
+
+        private static bool SymbolsEqual(IReadOnlyList<ITypeSymbol> x, IReadOnlyList<ITypeSymbol> y)
+        {
+            if (x.Count != y.Count)
+                return false;
+            for (int i = 0; i < x.Count; i++)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(x[i], y[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool StringsEqual(IReadOnlyList<string> x, IReadOnlyList<string> y)
+        {
+            if (x.Count != y.Count)
+                return false;
+            for (int i = 0; i < x.Count; i++)
+            {
+                if (x[i] != y[i])
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool LocationEquals(Location x, Location y) =>
+            x.SourceTree?.FilePath == y.SourceTree?.FilePath && x.SourceSpan == y.SourceSpan;
+    }
 }

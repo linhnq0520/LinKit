@@ -1,0 +1,1392 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CommerceSample — Tài liệu triển khai chi tiết</title>
+<style>
+  :root{
+    --bg:#f5f7fb;
+    --surface:#ffffff;
+    --surface-2:#f0f4f9;
+    --ink:#15202b;
+    --muted:#5b6b7c;
+    --line:#dbe3ec;
+    --brand:#0f766e;
+    --brand-2:#115e59;
+    --accent:#4f46e5;
+    --accent-soft:#eef2ff;
+    --warn:#b45309;
+    --warn-soft:#fff7ed;
+    --danger:#b91c1c;
+    --danger-soft:#fef2f2;
+    --ok:#15803d;
+    --ok-soft:#f0fdf4;
+    --code:#0f172a;
+    --code-ink:#e2e8f0;
+    --radius:14px;
+    --shadow:0 10px 30px rgba(15,23,42,.08);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font:16px/1.65 "Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  }
+  a{color:var(--brand-2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code,pre,kbd{font-family:"Cascadia Code","SFMono-Regular",Consolas,"Liberation Mono",monospace}
+  code{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:.1em .35em;font-size:.88em}
+  p code, li code, td code, th code, .tile code{overflow-wrap:anywhere}
+  pre{
+    margin:18px 0;
+    background:var(--code);
+    color:var(--code-ink);
+    padding:18px 20px;
+    border-radius:12px;
+    overflow:auto;
+    font-size:.86rem;
+    line-height:1.55;
+    border:1px solid #1e293b;
+  }
+  pre code{background:none;border:0;padding:0;color:inherit;font-size:inherit}
+  .wrap{max-width:1240px;margin:0 auto;padding:0 22px}
+  header.hero{
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(79,70,229,.25), transparent 60%),
+      radial-gradient(900px 450px at 0% 0%, rgba(15,118,110,.30), transparent 55%),
+      linear-gradient(135deg,#0b1220 0%,#132033 55%,#0b1220 100%);
+    color:#e6edf6;
+    padding:54px 0 46px;
+    border-bottom:1px solid #1e293b;
+  }
+  header.hero .kicker{
+    display:inline-flex;gap:8px;align-items:center;
+    font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;
+    color:#9fe8dd;border:1px solid rgba(159,232,221,.35);
+    background:rgba(15,118,110,.18);padding:6px 12px;border-radius:999px;
+  }
+  header.hero h1{font-size:clamp(2rem,4vw,3.1rem);line-height:1.1;margin:18px 0 12px;letter-spacing:-.02em}
+  header.hero p.lead{max-width:880px;color:#c7d4e4;font-size:1.05rem;margin:0 0 22px}
+  .meta{display:flex;flex-wrap:wrap;gap:10px}
+  .meta span{
+    font-size:.8rem;color:#d4e2f2;background:rgba(255,255,255,.06);
+    border:1px solid rgba(255,255,255,.12);padding:6px 11px;border-radius:999px;
+  }
+  .layout{
+    display:grid;
+    grid-template-columns:270px minmax(0,1fr);
+    gap:34px;
+    align-items:start;
+    padding:38px 0 80px;
+  }
+  nav.toc{
+    position:sticky;top:20px;
+    background:var(--surface);
+    border:1px solid var(--line);
+    border-radius:var(--radius);
+    box-shadow:var(--shadow);
+    padding:18px 16px;
+    max-height:calc(100vh - 40px);
+    overflow:auto;
+  }
+  nav.toc h3{margin:0 0 10px;font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  nav.toc ol{margin:0;padding-left:20px}
+  nav.toc li{margin:6px 0;font-size:.92rem}
+  nav.toc a{color:#334155}
+  nav.toc a:hover{color:var(--brand)}
+  main{min-width:0}
+  section.card{
+    background:var(--surface);
+    border:1px solid var(--line);
+    border-radius:var(--radius);
+    box-shadow:var(--shadow);
+    padding:28px 30px;
+    margin:0 0 26px;
+    scroll-margin-top:20px;
+  }
+  section.card > h2{
+    margin:0 0 6px;
+    font-size:1.55rem;
+    letter-spacing:-.01em;
+    display:flex;align-items:center;gap:10px;
+  }
+  section.card > h2 .num{
+    flex:0 0 auto;width:30px;height:30px;border-radius:9px;
+    display:inline-flex;align-items:center;justify-content:center;
+    background:var(--accent-soft);color:var(--accent);font-size:.95rem;font-weight:700;
+  }
+  .sub{color:var(--muted);margin:0 0 18px}
+  h3{margin:26px 0 8px;font-size:1.12rem}
+  h4{margin:18px 0 6px;font-size:.98rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:24px}
+  li{margin:5px 0}
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+  .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+  .tile{
+    background:var(--surface-2);
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:16px 18px;
+  }
+  .tile h4{margin:0 0 6px;color:var(--ink);text-transform:none;letter-spacing:0;font-size:1rem}
+  .tile p{margin:0;color:var(--muted);font-size:.93rem}
+  table{width:100%;max-width:100%;border-collapse:collapse;margin:16px 0;font-size:.92rem}
+  th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+  th{background:var(--surface-2);font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  tr:last-child td{border-bottom:0}
+  .badge{
+    display:inline-block;font-size:.72rem;font-weight:700;letter-spacing:.04em;
+    padding:3px 8px;border-radius:6px;background:var(--accent-soft);color:var(--accent);
+  }
+  .badge.get{background:var(--ok-soft);color:var(--ok)}
+  .badge.post{background:var(--accent-soft);color:var(--accent)}
+  .badge.sys{background:var(--warn-soft);color:var(--warn)}
+  .callout{
+    border-left:4px solid var(--brand);
+    background:#ecfdf5;
+    padding:14px 16px;
+    border-radius:0 10px 10px 0;
+    margin:18px 0;
+  }
+  .callout.warn{border-left-color:var(--warn);background:var(--warn-soft)}
+  .callout.danger{border-left-color:var(--danger);background:var(--danger-soft)}
+  .callout.info{border-left-color:var(--accent);background:var(--accent-soft)}
+  .callout p{margin:4px 0}
+  .callout b{color:var(--ink)}
+  .diagram{
+    background:#0b1220;color:#cfe0f3;border:1px solid #1e293b;border-radius:12px;
+    padding:20px;overflow:auto;font-size:.82rem;line-height:1.5;
+  }
+  .diagram .a{color:#fbbf24}
+  .diagram .b{color:#5eead4}
+  .diagram .c{color:#a5b4fc}
+  .diagram .d{color:#fca5a5}
+  .flow{display:grid;gap:10px;margin:18px 0}
+  .flow .step{
+    display:grid;grid-template-columns:40px 1fr;gap:14px;align-items:start;
+    background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:13px 15px;
+  }
+  .flow .step .n{
+    width:32px;height:32px;border-radius:50%;background:var(--brand);color:#fff;
+    display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.85rem;
+  }
+  .flow .step b{display:block;margin-bottom:2px}
+  .flow .step span{color:var(--muted);font-size:.92rem}
+  .tree{
+    background:#0b1220;color:#dbe7f5;border-radius:12px;padding:18px 20px;overflow:auto;
+    font-size:.84rem;line-height:1.55;border:1px solid #1e293b;
+  }
+  .kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}
+  .kpi div{background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .kpi strong{display:block;font-size:1.45rem;letter-spacing:-.02em;color:var(--brand-2)}
+  .kpi span{font-size:.82rem;color:var(--muted)}
+  details{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:14px 0}
+  details summary{cursor:pointer;font-weight:600}
+  details[open] summary{margin-bottom:8px}
+  .muted{color:var(--muted)}
+  .small{font-size:.86rem}
+  footer{
+    border-top:1px solid var(--line);
+    color:var(--muted);
+    padding:24px 0 40px;
+    font-size:.88rem;
+  }
+  @media (max-width:940px){
+    .layout{grid-template-columns:1fr;padding-top:22px}
+    nav.toc{position:static;max-height:none}
+    .grid-2,.grid-3,.kpi{grid-template-columns:1fr}
+  }
+  @media print{
+    body{background:#fff}
+    nav.toc{display:none}
+    .layout{display:block}
+    section.card{box-shadow:none;break-inside:avoid;border-color:#ccd}
+    header.hero{background:#fff;color:#000;border:0}
+    header.hero p.lead{color:#333}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="kicker">LinKit · Reference implementation</span>
+    <h1>CommerceSample<br>Tài liệu triển khai chi tiết</h1>
+    <p class="lead">
+      Một modular monolith hoàn chỉnh trên .NET 10: module hoá theo bounded context, giao tiếp qua contract,
+      transactional outbox + RabbitMQ, saga bù trừ, multi-tenancy, migration code-first và chatbot RAG
+      tra cứu đơn hàng/sản phẩm.
+    </p>
+    <div class="meta">
+      <span>📦 Samples/CommerceSample</span>
+      <span>🧱 4 module nghiệp vụ</span>
+      <span>🐘 PostgreSQL + Redis + RabbitMQ</span>
+      <span>🤖 RAG offline / OpenAI-compatible</span>
+      <span>✅ 19/19 sample tests</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap layout">
+  <nav class="toc" aria-label="Mục lục">
+    <h3>Mục lục</h3>
+    <ol>
+      <li><a href="#overview">Tổng quan</a></li>
+      <li><a href="#structure">Cấu trúc solution</a></li>
+      <li><a href="#modular">Kiến trúc modular monolith</a></li>
+      <li><a href="#startup">Composition root</a></li>
+      <li><a href="#cqrs">Luồng request CQRS</a></li>
+      <li><a href="#catalog">Catalog module</a></li>
+      <li><a href="#orders">Orders module</a></li>
+      <li><a href="#fulfillment">Fulfillment saga</a></li>
+      <li><a href="#assistant">Assistant RAG</a></li>
+      <li><a href="#data">Data layer &amp; migration</a></li>
+      <li><a href="#messaging">Messaging / Outbox</a></li>
+      <li><a href="#tenancy">Multi-tenancy</a></li>
+      <li><a href="#config">Cấu hình &amp; Docker</a></li>
+      <li><a href="#api">API reference</a></li>
+      <li><a href="#testing">Testing</a></li>
+      <li><a href="#fixes">Lỗi đã sửa</a></li>
+      <li><a href="#production">Production checklist</a></li>
+      <li><a href="#files">File map</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- ============================================================ -->
+    <section class="card" id="overview">
+      <h2><span class="num">1</span> Tổng quan</h2>
+      <p class="sub">Mục tiêu của sample, phạm vi và những gì được chứng minh.</p>
+
+      <p>
+        <code>CommerceSample</code> là ứng dụng tham chiếu cho cách dùng LinKit trong một
+        <b>modular monolith</b>: một process triển khai, một database, nhưng ranh giới module rõ ràng như
+        chuẩn bị cho việc tách service sau này. Sample không chỉ minh hoạ API mà còn chạy thật với
+        PostgreSQL, Redis, RabbitMQ và có bộ test HTTP end-to-end.
+      </p>
+
+      <div class="kpi">
+        <div><strong>4</strong><span>module: Catalog, Orders, Fulfillment, Assistant</span></div>
+        <div><strong>18</strong><span>test sample (unit + integration)</span></div>
+        <div><strong>0</strong><span>warning / error khi build solution</span></div>
+        <div><strong>1</strong><span>transaction cho order + outbox</span></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="tile">
+          <h4>Điều sample chứng minh</h4>
+          <p>
+            Module chỉ giao tiếp qua contract; CQRS + endpoint + DI + mapper do source generator sinh;
+            outbox/inbox đảm bảo event; saga có bù trừ; tenant xuyên suốt HTTP, cache, DB và consumer.
+          </p>
+        </div>
+        <div class="tile">
+          <h4>Điều sample cố tình đơn giản hoá</h4>
+          <p>
+            Vector store in-memory, saga repository in-memory, gateway thanh toán/vận chuyển giả lập,
+            chưa có auth. Mỗi điểm đều có ghi chú thay thế production ở cuối tài liệu.
+          </p>
+        </div>
+      </div>
+
+      <div class="callout info">
+        <p><b>Triết lý:</b> business module sở hữu dữ liệu của mình; module khác chỉ thấy
+        <code>Contracts</code>. Đây là điều giữ cho modular monolith không thoái hoá thành “big ball of mud”.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="structure">
+      <h2><span class="num">2</span> Cấu trúc solution</h2>
+      <p class="sub">Một project host, module nằm trong thư mục riêng, contract là biên giới.</p>
+
+      <pre class="tree"><code>Samples/
+├── CommerceSample/
+│   ├── Program.cs                     # composition root + middleware pipeline
+│   ├── appsettings.json               # Postgres/Redis/RabbitMQ/Assistant
+│   ├── BackgroundJobsConfig.json
+│   ├── docker-compose.yml
+│   ├── Knowledge/                     # tài liệu cho RAG
+│   │   ├── shipping-policy.md
+│   │   ├── return-policy.md
+│   │   ├── order-faq.md
+│   │   └── privacy-and-tenancy.md
+│   ├── BuildingBlocks/
+│   │   ├── CommerceAssembly.cs        # [CqrsContext(typeof(CommerceAssembly))]
+│   │   ├── Behaviors/                 # validation, logging, tracing, tenant scope
+│   │   ├── Json/CommerceJsonContext.cs
+│   │   ├── Messaging/ITenantScopedMessage.cs
+│   │   └── Modules/IModule.cs
+│   ├── Infrastructure/
+│   │   ├── TenantResolutionMiddleware.cs
+│   │   ├── RabbitMqTopologyInitializer.cs
+│   │   └── (health checks trong Program.cs)
+│   └── Modules/
+│       ├── Catalog/
+│       │   ├── CatalogModule.cs
+│       │   ├── Contracts/             # IProductCatalog, ProductSnapshot...
+│       │   ├── Domain/Product.cs
+│       │   ├── Features/              # CreateProduct, GetProduct, ListProducts
+│       │   ├── Inventory/             # background job
+│       │   └── Persistence/           # ProductCatalog, SeedCatalogProductsMigration
+│       ├── Orders/
+│       │   ├── OrdersModule.cs
+│       │   ├── Contracts/             # OrderPlacedMessage, IOrderAssistantLookup...
+│       │   ├── Domain/Order.cs
+│       │   ├── Features/              # PlaceOrder, GetOrder, projection consumer
+│       │   └── Persistence/           # OrderFulfillmentLookup, OrderAssistantLookup
+│       ├── Fulfillment/
+│       │   ├── FulfillmentModule.cs
+│       │   ├── Domain/OrderFulfillmentSagaData.cs
+│       │   ├── Features/FulfillOrder.cs
+│       │   └── Services/              # saga steps + fake gateways
+│       └── Assistant/
+│           ├── AssistantModule.cs
+│           ├── AssistantService.cs
+│           ├── AssistantOptions.cs
+│           ├── Contracts/AssistantContracts.cs
+│           ├── Chat/                  # intent, answerers
+│           ├── Features/              # chat + reindex handlers
+│           └── Rag/                   # embeddings, knowledge base
+└── CommerceSample.Tests/
+    ├── CommerceEndToEndTests.cs       # HTTP + Postgres + Redis + RabbitMQ
+    ├── AssistantRagTests.cs           # unit test RAG primitives
+    └── MessageRoundTripTests.cs       # wire-format regression
+</code></pre>
+
+      <p>
+        Project test tham chiếu trực tiếp project sample và dùng <code>WebApplicationFactory&lt;Program&gt;</code>.
+        Không có project “shared” riêng: <code>BuildingBlocks</code> là hạ tầng kỹ thuật dùng chung, còn
+        <code>Contracts</code> là API public của từng module.
+      </p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="modular">
+      <h2><span class="num">3</span> Kiến trúc modular monolith</h2>
+      <p class="sub">Module sở hữu dữ liệu, contract là cửa duy nhất để module khác đi vào.</p>
+
+      <h3>3.1 Bản đồ module</h3>
+      <table>
+        <thead>
+          <tr><th>Module</th><th>Dữ liệu / trách nhiệm</th><th>Contract công khai</th><th>Phụ thuộc</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>Catalog</b></td>
+            <td><code>Product</code>, endpoint sản phẩm, cache sản phẩm, seed migration, job tồn kho</td>
+            <td><code>IProductCatalog</code>, <code>ProductSnapshot</code>, <code>StockReservationResult</code></td>
+            <td>BuildingBlocks, LinKit.Data/Caching</td>
+          </tr>
+          <tr>
+            <td><b>Orders</b></td>
+            <td><code>Order</code>, <code>OrderProjection</code>, outbox event, endpoint đặt/đọc đơn</td>
+            <td><code>IOrderFulfillmentLookup</code>, <code>IOrderAssistantLookup</code>, <code>OrderPlacedMessage</code></td>
+            <td>Catalog.Contracts</td>
+          </tr>
+          <tr>
+            <td><b>Fulfillment</b></td>
+            <td>Saga state, 3 bước reserve/charge/ship, gateway giả lập</td>
+            <td>— (consumer của contract)</td>
+            <td>Catalog.Contracts, Orders.Contracts</td>
+          </tr>
+          <tr>
+            <td><b>Assistant</b></td>
+            <td>RAG index, intent, answerers, endpoint chat/reindex</td>
+            <td><code>AskAssistantQuery</code>, <code>ChatResponse</code></td>
+            <td>Catalog.Contracts, Orders.Contracts</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>3.2 Quy tắc phụ thuộc</h3>
+      <div class="grid-2">
+        <div class="tile">
+          <h4>Được phép</h4>
+          <p>Module A → <code>Contracts</code> của module B. Gọi contract trong cùng scope request, dùng chung
+          <code>DataSession</code> để tham gia transaction của caller.</p>
+        </div>
+        <div class="tile">
+          <h4>Không được phép</h4>
+          <p>Module A → entity/repository/handler nội bộ của module B. Không truy vấn bảng của module khác
+          trực tiếp; không reference project nội bộ nếu tách assembly sau này.</p>
+        </div>
+      </div>
+
+      <p>
+        Ví dụ: <code>PlaceOrderHandler</code> không biết <code>Product</code>; nó gọi
+        <code>IProductCatalog.FindAsync</code>. <code>FulfillOrderHandler</code> không biết
+        <code>Order</code>; nó gọi <code>IOrderFulfillmentLookup.FindAsync</code>. Nhờ vậy, khi tách
+        Catalog thành service riêng, chỉ cần thay implementation contract bằng HTTP/gRPC client.
+      </p>
+
+      <h3>3.3 Giao tiếp đồng bộ và bất đồng bộ</h3>
+      <table>
+        <thead><tr><th>Kiểu</th><th>Cách dùng</th><th>Ví dụ</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Đồng bộ (in-process)</td>
+            <td>Gọi contract, dùng chung transaction/scope</td>
+            <td>PlaceOrder kiểm tra sản phẩm; Fulfillment đọc order; Assistant đọc order/catalog</td>
+          </tr>
+          <tr>
+            <td>Bất đồng bộ</td>
+            <td>Integration event qua outbox + RabbitMQ, consumer idempotent</td>
+            <td><code>OrderPlacedMessage</code> → <code>OrderPlacedProjectionHandler</code></td>
+          </tr>
+          <tr>
+            <td>Saga</td>
+            <td>Orchestration với bù trừ khi bước sau lỗi</td>
+            <td>ReserveStock → ChargePayment → ShipOrder</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>3.4 Module contract trong code</h3>
+      <pre><code>public interface IModule
+{
+    string Name { get; }
+    void ConfigureServices(IServiceCollection services, IConfiguration configuration);
+}</code></pre>
+      <p>
+        Mỗi module là một class vừa giữ <code>[ApiRouteGroup]</code> vừa đăng ký service của mình. Host chỉ
+        biết danh sách module, không biết chi tiết bên trong:
+      </p>
+      <pre><code>IModule[] modules =
+[
+    new CatalogModule(),
+    new OrdersModule(),
+    new FulfillmentModule(),
+    new AssistantModule(),
+];
+
+builder.Services.AddModules(builder.Configuration, modules);</code></pre>
+
+      <p>
+        <code>[ApiRouteGroup("api/catalog", Tag = "Catalog")]</code> đặt trên <code>CatalogModule</code> sẽ
+        áp dụng cho mọi endpoint nằm trong namespace <code>CommerceSample.Modules.Catalog</code> và các
+        namespace con. Nhờ identity của group gồm cả namespace, Orders và Fulfillment có thể cùng dùng
+        prefix <code>/api/orders</code> mà không trộn endpoint hay tag OpenAPI.
+      </p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="startup">
+      <h2><span class="num">4</span> Composition root</h2>
+      <p class="sub">Thứ tự đăng ký và thứ tự middleware trong <code>Program.cs</code>.</p>
+
+      <h3>4.1 Đăng ký dịch vụ</h3>
+      <div class="flow">
+        <div class="step"><span class="n">1</span><div><b>Modules</b><span>Catalog, Orders, Fulfillment, Assistant đăng ký contract + service nội bộ.</span></div></div>
+        <div class="step"><span class="n">2</span><div><b>LinKit CQRS + DI + Tenancy</b><span><code>AddLinKitCqrs()</code>, <code>AddLinKitDependency()</code>, <code>AddLinKitTenancy()</code>.</span></div></div>
+        <div class="step"><span class="n">3</span><div><b>Messaging</b><span><code>AddLinKitRabbitMQ()</code> → topology hosted service → <code>AddLinKitMessaging()</code>.</span></div></div>
+        <div class="step"><span class="n">4</span><div><b>JSON + Outbox</b><span>Đăng ký <code>CommerceJsonContext</code>; outbox/inbox ADO.NET trên PostgreSQL.</span></div></div>
+        <div class="step"><span class="n">5</span><div><b>Data</b><span>PostgreSQL, tenant resolver, <code>AutoSyncSchema</code>, <code>RunMigrations</code>, JSON context.</span></div></div>
+        <div class="step"><span class="n">6</span><div><b>Saga + Jobs + Cache</b><span>Saga repository, background job file, Redis L2 hoặc memory L1.</span></div></div>
+        <div class="step"><span class="n">7</span><div><b>Health + Swagger</b><span>/health kiểm tra PostgreSQL và RabbitMQ; Swagger UI ở môi trường Development.</span></div></div>
+      </div>
+
+      <pre><code>WebApplication app = builder.Build();
+
+app.Logger.LogInformation(
+    "CommerceSample composed from modules: {Modules}.",
+    string.Join(", ", modules.Select(module => module.Name)));
+
+app.UseGeneratedExceptionHandler();
+app.UseMiddleware&lt;TenantResolutionMiddleware&gt;();
+
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+
+app.MapHealthChecks("/health");
+app.MapGeneratedEndpoints();
+app.Run();</code></pre>
+
+      <div class="callout warn">
+        <p><b>Thứ tự quan trọng:</b> exception middleware đứng ngoài cùng, tenant middleware đứng trước
+        endpoint. Nếu đảo lại, lỗi validation có thể trả 500 và handler thiếu tenant.</p>
+      </div>
+
+      <h3>4.2 Background services</h3>
+      <table>
+        <thead><tr><th>Service</th><th>Vai trò</th></tr></thead>
+        <tbody>
+          <tr><td><code>RabbitMqTopologyInitializer</code></td><td>Khai báo exchange <code>commerce.events</code>, queue projection, binding <code>order.placed</code>, DLQ.</td></tr>
+          <tr><td><code>commerce_order_projectionConsumerService</code></td><td>Consumer do generator sinh; deserialize message và gửi qua mediator.</td></tr>
+          <tr><td><code>OutboxPublisherService</code></td><td>Đọc outbox, publish RabbitMQ, đánh dấu đã gửi.</td></tr>
+          <tr><td><code>DataAutoSyncHostedService</code></td><td>Schema sync + chạy migration.</td></tr>
+          <tr><td><code>KnowledgeIndexHostedService</code></td><td>Chunk + embed tài liệu RAG lúc khởi động.</td></tr>
+          <tr><td><code>BackgroundJobManager</code></td><td>Chạy job <code>InventoryReconciliation</code> theo cấu hình.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="cqrs">
+      <h2><span class="num">5</span> Luồng request CQRS</h2>
+      <p class="sub">Từ HTTP request tới handler, behavior và <code>Result&lt;T&gt;</code>.</p>
+
+      <pre class="diagram"><code><span class="b">HTTP request</span>
+   │
+   ▼
+<span class="c">Generated endpoint</span>  ── binder: [FromBody] / [AsParameters]
+   │
+   ▼
+<span class="c">IMediator</span> (generated dispatch, không reflection)
+   │
+   ├─ <span class="a">TenantScopeBehavior</span>      mở tenant scope cho consumer (ITenantScopedMessage)
+   ├─ <span class="a">TracingBehavior</span>          Activity + metrics
+   ├─ <span class="a">LoggingBehavior</span>          thời gian xử lý
+   ├─ <span class="a">ValidationBehavior</span>      IValidator&lt;T&gt; → ValidationException → 400
+   ▼
+<span class="b">Handler</span>  ── repository / contract / outbox
+   │
+   ▼
+<span class="b">Result&lt;T&gt;</span>  ── 200 / 404 / 409 / 500
+</code></pre>
+
+      <h3>5.1 Discovery bằng marker</h3>
+      <p>
+        Toàn bộ handler được tìm thấy nhờ một marker duy nhất trong <code>BuildingBlocks/CommerceAssembly.cs</code>:
+      </p>
+      <pre><code>[CqrsContext(typeof(CommerceAssembly))]
+public sealed class CommerceAssembly;</code></pre>
+      <p>
+        Không cần gắn <code>[CqrsHandler]</code> lên từng class. Generator quét assembly, bao gồm handler
+        <code>internal</code>, nested và record. <code>[CqrsHandler]</code> vẫn được hỗ trợ cho project cũ.
+      </p>
+
+      <h3>5.2 Validator</h3>
+      <p>
+        Validator được đăng ký tường minh trong module để <code>IEnumerable&lt;IValidator&lt;T&gt;&gt;</code>
+        của behavior nhìn thấy chúng:
+      </p>
+      <pre><code>services.AddScoped&lt;IValidator&lt;CreateProductCommand&gt;, CreateProductValidator&gt;();
+services.AddScoped&lt;IValidator&lt;PlaceOrderCommand&gt;, PlaceOrderValidator&gt;();
+services.AddScoped&lt;IValidator&lt;AskAssistantQuery&gt;, AskAssistantValidator&gt;();</code></pre>
+
+      <h3>5.3 Kết quả lỗi</h3>
+      <table>
+        <thead><tr><th>Exception / Result</th><th>HTTP</th><th>Ghi chú</th></tr></thead>
+        <tbody>
+          <tr><td><code>LinKit.Core.Validation.ValidationException</code></td><td>400</td><td>Map đúng loại của LinKit, không nhầm với DataAnnotations.</td></tr>
+          <tr><td><code>ArgumentException</code></td><td>400</td><td>Tham số không hợp lệ.</td></tr>
+          <tr><td><code>UnauthorizedAccessException</code></td><td>403</td><td>—</td></tr>
+          <tr><td><code>Result.NotFound</code></td><td>404</td><td>Generated endpoint map <code>Result&lt;T&gt;</code>.</td></tr>
+          <tr><td><code>Result.Conflict</code></td><td>409</td><td>Hết hàng, update đồng thời.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="catalog">
+      <h2><span class="num">6</span> Catalog module</h2>
+      <p class="sub">Aggregate sản phẩm, cache, seed migration và contract cho module khác.</p>
+
+      <h3>6.1 Entity</h3>
+      <pre><code>[Table("products", Schema = "public")]
+[MultiTenant]
+[SoftDelete]
+public sealed class Product
+{
+    [PrimaryKey] public Guid Id { get; set; }
+    [MaxLength(200)] public string Name { get; set; } = string.Empty;
+    public decimal Price { get; set; }
+    public int Stock { get; set; }
+    [ConcurrencyCheck] public int Version { get; set; }
+    public string TenantId { get; set; } = string.Empty;
+    public DateTime? DeletedAt { get; set; }
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}</code></pre>
+      <p>
+        LinKit.Data tự thêm predicate tenant, loại row soft-deleted và kiểm tra version khi
+        <code>UpdateAsync</code>. <code>ProductTypedRepository</code> là repository an toàn cho entity
+        multi-tenant; <code>IRepository&lt;Product, Guid&gt;</code> tối giản không thay thế nó.
+      </p>
+
+      <h3>6.2 Endpoint</h3>
+      <table>
+        <thead><tr><th>Method</th><th>Route</th><th>Handler</th></tr></thead>
+        <tbody>
+          <tr><td><span class="badge post">POST</span></td><td><code>/api/catalog/products</code></td><td><code>CreateProductHandler</code> + validator</td></tr>
+          <tr><td><span class="badge get">GET</span></td><td><code>/api/catalog/products/{id:guid}</code></td><td><code>GetProductHandler</code>, cache-aside 5 phút</td></tr>
+          <tr><td><span class="badge get">GET</span></td><td><code>/api/catalog/products?page=1&amp;size=20</code></td><td><code>ListProductsHandler</code></td></tr>
+        </tbody>
+      </table>
+
+      <h3>6.3 Cache</h3>
+      <pre><code>internal static class ProductCacheKeys
+{
+    public static string ById(string tenantId, Guid productId) =&gt;
+        $"catalog:products:{tenantId}:{productId:N}";
+}</code></pre>
+      <p>
+        Key luôn chứa tenant để tránh rò rỉ dữ liệu giữa tenant. <code>GetProductHandler</code> đọc cache
+        trước, miss mới query DB rồi set TTL 5 phút. Các thao tác làm thay đổi stock
+        (<code>ReserveAsync</code>, <code>ReleaseAsync</code>) xoá cache; TTL giới hạn mức độ stale nếu một
+        reader đã repopulate cache ngay trước khi transaction commit.
+      </p>
+
+      <h3>6.4 Contract cho module khác</h3>
+      <pre><code>public interface IProductCatalog
+{
+    Task&lt;ProductSnapshot?&gt; FindAsync(Guid productId, CancellationToken ct = default);
+    Task&lt;IReadOnlyList&lt;ProductSnapshot&gt;&gt; ListAsync(int skip, int take, CancellationToken ct = default);
+    Task&lt;StockReservationResult&gt; ReserveAsync(Guid productId, int quantity, CancellationToken ct = default);
+    Task ReleaseAsync(Guid productId, int quantity, CancellationToken ct = default);
+}</code></pre>
+      <p>
+        <code>ProductCatalog</code> là <code>internal</code>. Module khác chỉ thấy interface và DTO, không
+        thấy entity hay repository. Reservation chạy trên <code>DataSession</code> của caller nên tham gia
+        transaction hiện tại.
+      </p>
+
+      <h3>6.5 Seed bằng code-first migration</h3>
+      <pre><code>[Migration("2026.12.05.01", Description = "Seed demo catalog products")]
+public sealed class SeedCatalogProductsMigration : IMigration
+{
+    public async Task UpAsync(IMigrationContext context, CancellationToken ct = default)
+    {
+        Repository&lt;Product, Guid&gt; products =
+            context.GetMigrationRepository&lt;Product, Guid&gt;("demo");
+
+        if (await products.FindAsync(KeyboardId, ct) is null)
+            await products.InsertAsync(
+                new Product
+                {
+                    Id = KeyboardId,
+                    Name = "Mechanical Keyboard",
+                    Price = 129.00m,
+                    Stock = 25,
+                    CreatedAtUtc = DateTime.UtcNow,
+                },
+                ct);
+    }
+}</code></pre>
+      <div class="callout">
+        <p><b>Vì sao quan trọng:</b> repository được bind vào connection + transaction của migration và
+        tenant <code>demo</code>. Migration chạy giống nhau trên PostgreSQL, SQL Server, MySQL, SQLite,
+        Oracle; lỗi sẽ rollback cùng migration. DDL vẫn dùng SQL vì mỗi provider viết <code>ALTER TABLE</code>
+        khác nhau.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="orders">
+      <h2><span class="num">7</span> Orders module</h2>
+      <p class="sub">Aggregate đơn hàng, outbox event và read model do consumer cập nhật.</p>
+
+      <h3>7.1 Aggregate</h3>
+      <pre><code>[Table("orders", Schema = "public")]
+[MultiTenant]
+public sealed class Order
+{
+    [PrimaryKey] public Guid Id { get; set; }
+    [MaxLength(320)] public string CustomerEmail { get; set; } = string.Empty;
+    public decimal TotalAmount { get; set; }
+    [MaxLength(40)] public string Status { get; set; } = "Placed";
+    [JsonColumn(typeof(CommerceJsonContext))]
+    public List&lt;OrderLine&gt; Lines { get; set; } = [];
+    [ConcurrencyCheck] public int Version { get; set; }
+    public string TenantId { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}</code></pre>
+      <p>
+        <code>Lines</code> lưu dạng JSONB trên PostgreSQL. Generator sinh metadata <code>Json = true</code>
+        và repository bind kèm cast <code>::jsonb</code>, nên aggregate được ghi trong một statement.
+      </p>
+
+      <h3>7.2 PlaceOrder</h3>
+      <div class="flow">
+        <div class="step"><span class="n">1</span><div><b>Kiểm tra sản phẩm</b><span>Gọi <code>IProductCatalog.FindAsync</code>; không trừ stock ở bước này.</span></div></div>
+        <div class="step"><span class="n">2</span><div><b>Chọn giá và số lượng</b><span>Tính <code>TotalAmount</code>; trả 404/409 nếu không có hoặc thiếu hàng.</span></div></div>
+        <div class="step"><span class="n">3</span><div><b>Mở transaction</b><span><code>DataSession.BeginTransactionAsync(ReadCommitted)</code>.</span></div></div>
+        <div class="step"><span class="n">4</span><div><b>Ghi order + outbox</b><span>Insert order, serialize <code>OrderPlacedMessage</code>, lưu outbox trong cùng transaction.</span></div></div>
+        <div class="step"><span class="n">5</span><div><b>Commit</b><span>Order và event cùng tồn tại hoặc cùng biến mất.</span></div></div>
+      </div>
+
+      <pre><code>string payload = Encoding.UTF8.GetString(
+    LinKitMessageJson.SerializeToUtf8Bytes(message));
+
+await orders.InsertAsync(order, cancellationToken);
+await outbox.SaveMessageAsync(OutboxMessage.Create(message, payload), cancellationToken);
+await transaction.CommitAsync(cancellationToken);</code></pre>
+
+      <div class="callout info">
+        <p><b>Vì sao không trừ stock khi đặt hàng?</b> Sample tách “đặt hàng” khỏi “xử lý kho”: fulfillment saga
+        mới thực sự reserve. Nhờ vậy happy path và compensation rõ ràng: reserve 5→3, nếu thanh toán lỗi thì
+        release 3→5. Nếu nghiệp vụ cần giữ hàng ngay khi đặt, chỉ cần gọi <code>ReserveAsync</code> trong
+        transaction của PlaceOrder và bỏ bước reserve ở saga.</p>
+      </div>
+
+      <h3>7.3 Integration event</h3>
+      <pre><code>[Message(
+    "commerce.events",
+    RoutingKey = "order.placed",
+    QueueName = "commerce-order-projection",
+    MaxRetries = 3,
+    RetryIntervalMs = 500,
+    DeadLetterQueue = "commerce-order-dlq")]
+public sealed record OrderPlacedMessage(
+    Guid EventId, Guid OrderId, Guid ProductId, int Quantity,
+    decimal Amount, string CustomerEmail, string TenantId)
+    : ICommand, ITenantScopedMessage;</code></pre>
+
+      <h3>7.4 Consumer &amp; inbox</h3>
+      <div class="flow">
+        <div class="step"><span class="n">1</span><div><b>Tenant behavior</b><span><code>ITenantScopedMessage.TenantId</code> mở <code>ITenantScope</code> trước handler.</span></div></div>
+        <div class="step"><span class="n">2</span><div><b>Inbox claim</b><span><code>TryMarkProcessedAsync(eventId, "order-projection", 7 days)</code>.</span></div></div>
+        <div class="step"><span class="n">3</span><div><b>Projection</b><span>Insert/update <code>OrderProjection</code> với <code>Status = "Confirmed"</code>.</span></div></div>
+        <div class="step"><span class="n">4</span><div><b>Duplicate</b><span>Nếu đã claim, log và ack; RabbitMQ at-least-once không gây update hai lần.</span></div></div>
+      </div>
+
+      <h3>7.5 Contract đọc cho module khác</h3>
+      <table>
+        <thead><tr><th>Contract</th><th>Dùng bởi</th><th>Dữ liệu</th></tr></thead>
+        <tbody>
+          <tr><td><code>IOrderFulfillmentLookup</code></td><td>Fulfillment</td><td>OrderId, ProductId, Quantity, Amount, Email</td></tr>
+          <tr><td><code>IOrderAssistantLookup</code></td><td>Assistant</td><td><code>OrderSummary</code>: status, projection, lines, total</td></tr>
+        </tbody>
+      </table>
+
+      <h3>7.6 Truy vấn phức tạp &amp; tối ưu</h3>
+      <p>
+        Trong đợt kiểm tra query, fluent builder được mở rộng để chain <code>InnerJoin</code>/<code>LeftJoin</code>
+        tới <b>4 bảng</b> (<code>JoinedQuery</code> → <code>JoinedQuery3</code> → <code>JoinedQuery4</code>).
+        Một test PostgreSQL thật dựng 4 bảng (customers, orders, lines, products), chèn dữ liệu 2 tenant và chạy:
+      </p>
+      <pre><code>var report = await orders.Query()
+    .InnerJoin(customers, (o, c) =&gt; o.CustomerId.Equal(c.Id))
+    .InnerJoin(lines,     (o, _, l) =&gt; o.Id.Equal(l.OrderId))
+    .InnerJoin(products,  (_, __, l, p) =&gt; l.ProductId.Equal(p.Id))
+    .Where((o, _, __, p) =&gt; o.Status == "Paid" &amp; p.Category == "Books")
+    .GroupBy((_, c, __, p) =&gt; [c.Region, p.Category])
+    .Having((_, __, l, ___) =&gt; Sql.Sum(l.Total).GreaterThanOrEqual(100m))
+    .Select((_, c, l, p) =&gt; new Projection&lt;RegionCategoryReport&gt;(
+        [c.Region, p.Category, Sql.Count(), Sql.Sum(l.Total)], reader =&gt; ...))
+    .OrderByDescending((_, __, l, ___) =&gt; Sql.Sum(l.Total))
+    .ToListAsync();</code></pre>
+      <ul>
+        <li>SQL sinh ra có đúng <b>3 INNER JOIN</b>, <b>GROUP BY</b>, <b>HAVING</b>, <b>ORDER BY</b>.</li>
+        <li>Predicate tenant xuất hiện trong <code>ON</code> của cả 3 bảng multi-tenant; dữ liệu tenant B không lọt vào báo cáo.</li>
+        <li><code>WhereExists</code> tạo correlated subquery; <code>LeftJoin</code> giữ được khách hàng chưa có đơn (COUNT = 0).</li>
+        <li>Test SQLite luôn chạy; test PostgreSQL chạy khi đặt <code>LINKIT_TEST_POSTGRES</code>.</li>
+      </ul>
+
+      <p>
+        Đồng thời sửa N+1 trong <code>OrderAssistantLookup.ListRecentAsync</code>: thay vì một query projection cho
+        từng order, dùng một query <code>IN (orderIds)</code> rồi map bằng dictionary — 2 round trip cho cả trang
+        thay vì <code>1 + N</code>.
+      </p>
+      <pre><code>List&lt;OrderProjection&gt; rows = await projections.Query()
+    .Where(projection =&gt; projection.OrderId.In(orderIds))
+    .ToListAsync(ct);
+var byId = rows.ToDictionary(projection =&gt; projection.OrderId);</code></pre>
+      <div class="callout warn">
+        <p><b>Giới hạn có chủ đích:</b> fluent builder dừng ở 4 bảng để giữ lambda an toàn kiểu. Báo cáo cần hơn
+        4 bảng nên aggregate vào read model hoặc dùng raw SQL; đổi lại, mọi predicate/group/projection vẫn được
+        kiểm tra tại compile time.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="fulfillment">
+      <h2><span class="num">8</span> Fulfillment saga</h2>
+      <p class="sub">Orchestration 3 bước với compensation khi thanh toán hoặc vận chuyển lỗi.</p>
+
+      <pre class="diagram"><code><span class="b">POST /api/orders/{id}/fulfill</span>
+   │
+   ▼
+<span class="c">SagaCoordinator.Begin(orderId)</span>
+   │
+   ├─ <span class="a">ReserveStock</span> ── IProductCatalog.ReserveAsync  ── fail → throw
+   ├─ <span class="a">ChargePayment</span> ─ FakePaymentGateway (&gt; 5000 → decline)
+   └─ <span class="a">ShipOrder</span>     ─ FakeShippingService
+   │
+   ▼
+<span class="b">Shipped</span>
+</code></pre>
+
+      <h3>8.1 Các bước</h3>
+      <table>
+        <thead><tr><th>Step</th><th>Execute</th><th>Compensate</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>ReserveStockStep</code></td>
+            <td>Gọi <code>ReserveAsync</code>; map <code>ProductNotFound</code> / <code>InsufficientStock</code> thành lỗi.</td>
+            <td>Nếu đã reserve, gọi <code>ReleaseAsync</code> để cộng lại stock.</td>
+          </tr>
+          <tr>
+            <td><code>ChargePaymentStep</code></td>
+            <td>Charge qua <code>IPaymentGateway</code>; lưu <code>PaymentId</code>.</td>
+            <td>Refund nếu đã charge.</td>
+          </tr>
+          <tr>
+            <td><code>ShipOrderStep</code></td>
+            <td>Arrange shipment; lưu <code>TrackingId</code>.</td>
+            <td>Cancel shipment nếu đã tạo.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>8.2 Vì sao dùng saga thay vì transaction?</h3>
+      <p>
+        Payment và shipping là external side effect, không thể rollback bằng DB transaction. Saga ghi nhận
+        từng bước đã hoàn thành và chạy ngược các bước đó khi bước sau lỗi, đưa hệ thống về trạng thái nhất quán
+        về mặt nghiệp vụ.
+      </p>
+
+      <h3>8.3 Kết quả quan sát được</h3>
+      <pre><code>Stock 5, order 2, payment OK        → sau fulfill: stock 3, state "Shipped"
+Stock 4, order 1, payment &gt; 5000    → reserve 4→3, charge fail, release 3→4
+</code></pre>
+      <p>Đây chính là hai integration test của sample.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="assistant">
+      <h2><span class="num">9</span> Assistant RAG</h2>
+      <p class="sub">Chatbot trả lời chính sách bằng RAG và tra cứu đơn hàng/sản phẩm bằng tool dữ liệu live.</p>
+
+      <h3>9.1 Kiến trúc</h3>
+      <pre class="diagram"><code><span class="b">Knowledge/*.md</span>
+   │  MarkdownChunker (700 ký tự, overlap 100)
+   ▼
+<span class="c">KnowledgeChunk[]</span>
+   │  IEmbeddingGenerator.EmbedBatchAsync
+   ▼
+<span class="c">float[][] vectors</span>  ──►  <span class="a">KnowledgeBase</span> (snapshot in-memory, atomic swap)
+                                   ▲
+<span class="b">Câu hỏi</span> ──► Intent ───────────────┘
+   │             │
+   │             ├─ Order GUID/email  → <span class="a">IOrderAssistantLookup</span> → câu trả lời trực tiếp
+   │             ├─ Product keywords  → <span class="a">IProductCatalog.ListAsync</span> → giá/tồn live
+   │             └─ còn lại           → embed → top-K cosine → Answerer
+   ▼
+<span class="b">ChatResponse</span> { answer, citations, usedOrderData }
+</code></pre>
+
+      <h3>9.2 Ingestion</h3>
+      <table>
+        <thead><tr><th>Thành phần</th><th>Chi tiết</th></tr></thead>
+        <tbody>
+          <tr><td><code>MarkdownChunker</code></td><td>Tách theo heading/paragraph; title = heading; chunk tối đa ~700 ký tự; chunk dài được cắt với overlap 100.</td></tr>
+          <tr><td><code>HashingEmbeddingGenerator</code></td><td>512 chiều; unigram + bigram; FNV-1a signed hashing; L2 normalize; fold dấu tiếng Việt.</td></tr>
+          <tr><td><code>OpenAiCompatibleEmbeddingGenerator</code></td><td>Gọi <code>POST {BaseUrl}/embeddings</code> với model cấu hình.</td></tr>
+          <tr><td><code>KnowledgeBase</code></td><td>Snapshot bất biến (chunks + vectors) được swap atomic; index tối đa một lần, reindex qua API.</td></tr>
+        </tbody>
+      </table>
+
+      <p>Ví dụ token hoá: <code>"Đơn hàng của tôi"</code> → fold → <code>"don hang cua toi"</code> → bỏ stopword → <code>["don","hang"]</code>. Nhờ fold, <code>đơn hàng</code> và <code>don hang</code> khớp nhau.</p>
+
+      <h3>9.3 Retrieval</h3>
+      <pre><code>float[] query = await embeddings.EmbedAsync(question, ct);
+return snapshot.Chunks
+    .Select((chunk, i) =&gt; new RetrievedChunk(chunk, Cosine(query, snapshot.Vectors[i])))
+    .Where(r =&gt; r.Score &gt; 0)
+    .OrderByDescending(r =&gt; r.Score)
+    .Take(topK)
+    .ToArray();</code></pre>
+      <p>
+        Local answerer trả tối đa 3 đoạn để câu hỏi kiểu “giao hàng mất bao lâu” vẫn nhận được đoạn thời gian
+        ngay cả khi đoạn phí giao hàng có điểm lexical cao hơn. OpenAi-compatible answerer nhận context đã
+        truncate theo <code>MaxContextCharacters</code>.
+      </p>
+
+      <h3>9.4 Order tool (không qua LLM)</h3>
+      <pre><code>Guid? orderId = request.OrderId ?? AssistantIntent.ExtractOrderId(question);
+if (orderId is { } id)
+    return await AnswerOrderAsync(id, ct);
+
+if (AssistantIntent.MentionsOrder(question))
+{
+    string? email = AssistantIntent.ExtractEmail(question);
+    if (email is not null)
+        return await AnswerOrdersForEmailAsync(email, ct);
+
+    return new ChatResponse(
+        "Bạn cho tôi mã đơn hàng (GUID) hoặc email đã dùng để đặt hàng...",
+        [], UsedOrderData: false);
+}</code></pre>
+      <p>
+        Câu trả lời đơn hàng được format trực tiếp từ <code>OrderSummary</code> (trạng thái, projection, tổng tiền,
+        từng line). Vì không gọi model, trạng thái đơn không thể bị hallucination. Tenant do middleware và
+        repository quyết định.
+      </p>
+
+      <h3>9.5 Product tool</h3>
+      <p>
+        Nếu câu hỏi có từ khoá sản phẩm/giá/tồn kho, module đọc tối đa 200 sản phẩm live, match token với tên
+        (đã fold dấu), lấy tối đa 5. Không match thì trả 5 sản phẩm đầu để người dùng vẫn có ngữ cảnh.
+        Dữ liệu luôn là giá/tồn hiện tại, không bị stale như index tĩnh.
+      </p>
+
+      <h3>9.6 Provider</h3>
+      <table>
+        <thead><tr><th>Cấu hình</th><th>Hành vi</th></tr></thead>
+        <tbody>
+          <tr><td><code>Provider = Local</code></td><td>Hashing embeddings + extractive answer. Không cần API key, deterministic, hợp cho demo/test.</td></tr>
+          <tr><td><code>Provider = OpenAiCompatible</code></td><td>Gọi <code>/chat/completions</code>; có thể dùng OpenAI, Ollama, LM Studio.</td></tr>
+          <tr><td><code>EmbeddingProvider</code></td><td>Tách riêng khỏi chat provider; có thể chat remote nhưng embed local.</td></tr>
+          <tr><td>Fallback</td><td>Provider lỗi/timeout → log warning → trả lời bằng local answerer.</td></tr>
+        </tbody>
+      </table>
+
+      <pre><code>"Assistant": {
+  "Provider": "OpenAiCompatible",
+  "EmbeddingProvider": "OpenAiCompatible",
+  "BaseUrl": "http://localhost:11434/v1",
+  "ApiKey": "",
+  "ChatModel": "llama3.1",
+  "EmbeddingModel": "nomic-embed-text",
+  "TopK": 4,
+  "MaxContextCharacters": 4000,
+  "Timeout": "00:00:30"
+}</code></pre>
+
+      <h3>9.7 Request / response</h3>
+      <pre><code>POST /api/assistant/chat
+x-tenant-id: demo
+Content-Type: application/json
+
+{ "message": "Trạng thái đơn hàng 6f1c...?" }</code></pre>
+      <pre><code>{
+  "answer": "Đơn hàng 6f1c...:\n- Trạng thái: Placed\n- Xác nhận bởi consumer: Confirmed\n- Tổng tiền: 200\n...",
+  "citations": [
+    { "source": "orders", "title": "Đơn hàng 6f1c...", "snippet": "Trạng thái Placed, tổng 200" }
+  ],
+  "usedOrderData": true
+}</code></pre>
+
+      <h3>9.8 Reindex</h3>
+      <pre><code>POST /api/assistant/reindex
+x-tenant-id: demo</code></pre>
+      <p>
+        Endpoint trả về số chunk đã index. Dùng sau khi sửa <code>Knowledge/*.md</code> mà không cần restart.
+        Trong production nên đặt endpoint sau auth/admin và có thể chạy như background job.
+      </p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="data">
+      <h2><span class="num">10</span> Data layer &amp; migration</h2>
+      <p class="sub">Những gì LinKit.Data xử lý và những gì sample cấu hình.</p>
+
+      <h3>10.1 Cấu hình</h3>
+      <pre><code>builder.Services.AddLinKitData(options =&gt;
+{
+    options.UseConnection(DatabaseDialect.PostgreSql,
+        () =&gt; new NpgsqlConnection(connectionString));
+    options.UseTenantId(services =&gt;
+        services.GetService&lt;ITenantAccessor&gt;()?.Current?.TenantId);
+    options.AutoSyncSchema = true;
+    options.RunMigrations = true;
+    options.UseJsonSerializerContext(CommerceJsonContext.Default);
+});</code></pre>
+
+      <h3>10.2 Tính năng sample dùng</h3>
+      <table>
+        <thead><tr><th>Tính năng</th><th>Áp dụng</th></tr></thead>
+        <tbody>
+          <tr><td>Multi-tenant</td><td><code>[MultiTenant]</code> trên Product/Order/Projection; predicate tự sinh; tenant lấy từ scope.</td></tr>
+          <tr><td>Soft delete</td><td><code>[SoftDelete]</code> trên Product; query mặc định bỏ row đã xoá.</td></tr>
+          <tr><td>Optimistic concurrency</td><td><code>[ConcurrencyCheck]</code>; update sai version → <code>DataConcurrencyException</code> → 409.</td></tr>
+          <tr><td>JSON column</td><td><code>[JsonColumn]</code> cho <code>Order.Lines</code>; PostgreSQL <code>jsonb</code> + cast <code>::jsonb</code>.</td></tr>
+          <tr><td>Typed repository</td><td><code>ProductTypedRepository</code>, <code>OrderTypedRepository</code>… có tenant + version.</td></tr>
+          <tr><td>Schema sync</td><td><code>AutoSyncSchema</code> tạo bảng/cột/index còn thiếu khi khởi động.</td></tr>
+          <tr><td>Code-first migration</td><td><code>[Migration]</code> + <code>GetMigrationRepository</code>.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>10.3 Migration lifecycle</h3>
+      <ol>
+        <li><code>DataAutoSyncHostedService</code> chạy schema synchronization.</li>
+        <li><code>MigrationRunner</code> lấy lock cấp database (PostgreSQL advisory lock).</li>
+        <li>Đọc <code>__linkit_migrations</code>, chạy các migration còn thiếu theo thứ tự version tự nhiên.</li>
+        <li>Mỗi migration chạy trong transaction; lỗi → rollback và host fail-fast.</li>
+      </ol>
+
+      <h3>10.4 Provider notes</h3>
+      <ul>
+        <li>PostgreSQL tạo cột <code>DateTime</code> là <code>timestamp without time zone</code>; dialect chuẩn hoá Kind thành <code>Unspecified</code> trước khi bind, giữ nguyên giá trị đồng hồ.</li>
+        <li><code>JsonColumn</code> bind text kèm cast <code>::jsonb</code> trên PostgreSQL.</li>
+        <li>Concurrency token có thể là <code>int</code>, <code>short</code>, <code>long</code>; repository convert sang <code>long</code> thay vì cast cứng.</li>
+        <li>Tenant được tự điền khi insert nếu entity để trống; nếu entity mang tenant khác session thì vẫn throw.</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="messaging">
+      <h2><span class="num">11</span> Messaging / Outbox</h2>
+      <p class="sub">Đảm bảo event không mất và consumer không xử lý trùng.</p>
+
+      <h3>11.1 Luồng publish</h3>
+      <pre class="diagram"><code><span class="b">PlaceOrderHandler</span>
+   │  1. Insert order        ┐
+   │  2. Insert outbox row   ├─ cùng transaction
+   │  3. Commit              ┘
+   ▼
+<span class="c">OutboxPublisherService</span>  ── poll 2s, batch 50
+   │
+   ▼
+<span class="a">RabbitMQ exchange commerce.events</span>
+   │  routing key order.placed
+   ▼
+<span class="a">queue commerce-order-projection</span>
+   │
+   ▼
+<span class="b">generated consumer</span> → mediator → projection handler → inbox claim
+</code></pre>
+
+      <h3>11.2 Cấu hình outbox</h3>
+      <pre><code>builder.Services.AddLinKitAdoNetOutbox(options =&gt;
+{
+    options.BatchSize = 50;
+    options.PollInterval = TimeSpan.FromSeconds(2);
+    options.StopBatchOnFailure = true;
+    options.ProcessedRetention = TimeSpan.FromDays(7);
+});</code></pre>
+
+      <h3>11.3 Topology</h3>
+      <p>
+        <code>RabbitMqTopologyInitializer</code> khai báo exchange topic, queue bền, binding
+        <code>order.placed</code> và DLQ trước khi consumer khởi động. Nếu thiếu binding, outbox publish
+        thành công nhưng không có queue nào nhận event.
+      </p>
+
+      <h3>11.4 Wire format</h3>
+      <p>
+        Producer dùng <code>LinKitMessageJson.SerializeToUtf8Bytes</code>; consumer generated dùng
+        <code>LinKitMessageJson.Deserialize</code>. Cùng một <code>JsonSerializerContext</code>
+        (<code>CommerceJsonContext</code>) được đăng ký qua <code>AddContext</code>, nên hai bên luôn thống nhất
+        casing và metadata. <code>MessageRoundTripTests</code> khoá hành vi này.
+      </p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="tenancy">
+      <h2><span class="num">12</span> Multi-tenancy</h2>
+      <p class="sub">Tenant là một phần của request, cache key, DB predicate và message.</p>
+
+      <div class="flow">
+        <div class="step"><span class="n">1</span><div><b>HTTP</b><span><code>TenantResolutionMiddleware</code> đọc <code>x-tenant-id</code>, validate, mở <code>ITenantScope</code>.</span></div></div>
+        <div class="step"><span class="n">2</span><div><b>Data</b><span><code>UseTenantId</code> lấy tenant hiện tại; typed repository thêm predicate tenant.</span></div></div>
+        <div class="step"><span class="n">3</span><div><b>Cache</b><span>Key chứa tenant: <code>catalog:products:{tenant}:{id}</code>.</span></div></div>
+        <div class="step"><span class="n">4</span><div><b>Outbox</b><span><code>OutboxMessage</code> inject tenant header; message cũng mang <code>TenantId</code>.</span></div></div>
+        <div class="step"><span class="n">5</span><div><b>Consumer</b><span><code>TenantScopeBehavior</code> đọc <code>ITenantScopedMessage</code> và mở scope trước handler.</span></div></div>
+      </div>
+
+      <p>
+        Middleware chỉ áp dụng cho các path bắt đầu bằng <code>/api</code>; health và swagger không cần tenant.
+        TenantId được validate theo <code>TenantPropagation.IsValidTenantId</code> để chặn header injection.
+      </p>
+
+      <pre><code>public const string HeaderName = "x-tenant-id";
+// ...
+if (!TenantPropagation.IsValidTenantId(tenantId))
+    return ProblemDetails(400, "A tenant is required");
+
+using ITenantScope scope = accessor.BeginScope(tenantId!);
+await next(context);</code></pre>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="config">
+      <h2><span class="num">13</span> Cấu hình &amp; Docker</h2>
+      <p class="sub">Chạy sample từ đầu chỉ với một lệnh compose và một lệnh dotnet.</p>
+
+      <h3>13.1 Docker services</h3>
+      <table>
+        <thead><tr><th>Service</th><th>Image</th><th>Port</th><th>Dùng cho</th></tr></thead>
+        <tbody>
+          <tr><td>postgres</td><td>postgres:16</td><td>5432</td><td>Order, Product, Projection, Outbox, Inbox, migrations</td></tr>
+          <tr><td>redis</td><td>redis:7-alpine</td><td>6379</td><td>Hybrid cache L2</td></tr>
+          <tr><td>rabbitmq</td><td>rabbitmq:3.13-management</td><td>5672, 15672</td><td>Integration event</td></tr>
+        </tbody>
+      </table>
+
+      <h3>13.2 Chạy</h3>
+      <pre><code>docker compose -f Samples/CommerceSample/docker-compose.yml up -d
+dotnet run --project Samples/CommerceSample</code></pre>
+
+      <h3>13.3 appsettings chính</h3>
+      <pre><code>{
+  "ConnectionStrings": {
+    "Postgres": "Host=localhost;Port=5432;Database=commerce;Username=commerce;Password=commerce"
+  },
+  "Cache": { "Provider": "Redis" },
+  "Redis": { "Host": "localhost", "Port": 6379, "Database": 0 },
+  "RabbitMQ": { "HostName": "localhost", "Port": 5672, "UserName": "commerce", "Password": "commerce" },
+  "Demo": { "Tenants": [ "demo" ] },
+  "Assistant": { "Provider": "Local", "EmbeddingProvider": "Local", "TopK": 4 }
+}</code></pre>
+
+      <h3>13.4 Job định kỳ</h3>
+      <p>
+        <code>BackgroundJobsConfig.json</code> cấu hình job <code>InventoryReconciliation</code> chạy mỗi 120 giây.
+        Handler tạo scope + tenant scope cho từng tenant trong <code>Demo:Tenants</code>, đọc product và log các
+        sản phẩm dưới ngưỡng tồn kho.
+      </p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="api">
+      <h2><span class="num">14</span> API reference</h2>
+      <p class="sub">Toàn bộ endpoint của sample. Mọi route <code>/api</code> cần <code>x-tenant-id</code>.</p>
+
+      <table>
+        <thead><tr><th>Method</th><th>Route</th><th>Input</th><th>Kết quả</th></tr></thead>
+        <tbody>
+          <tr><td><span class="badge get">GET</span></td><td><code>/health</code></td><td>—</td><td>200 nếu PostgreSQL + RabbitMQ OK</td></tr>
+          <tr><td><span class="badge post">POST</span></td><td><code>/api/catalog/products</code></td><td><code>{ name, price, initialStock }</code></td><td><code>ProductDto</code></td></tr>
+          <tr><td><span class="badge get">GET</span></td><td><code>/api/catalog/products/{id}</code></td><td>—</td><td><code>ProductDto</code> / 404</td></tr>
+          <tr><td><span class="badge get">GET</span></td><td><code>/api/catalog/products?page&amp;size</code></td><td>query</td><td><code>PagedResult&lt;ProductDto&gt;</code></td></tr>
+          <tr><td><span class="badge post">POST</span></td><td><code>/api/orders</code></td><td><code>{ productId, quantity, customerEmail }</code></td><td>order id (GUID)</td></tr>
+          <tr><td><span class="badge get">GET</span></td><td><code>/api/orders/{id}</code></td><td>—</td><td><code>OrderDto</code> + projection status</td></tr>
+          <tr><td><span class="badge post">POST</span></td><td><code>/api/orders/{id}/fulfill</code></td><td>—</td><td><code>"Shipped"</code> / lỗi saga</td></tr>
+          <tr><td><span class="badge post">POST</span></td><td><code>/api/assistant/chat</code></td><td><code>{ message, orderId? }</code></td><td><code>ChatResponse</code></td></tr>
+          <tr><td><span class="badge post">POST</span></td><td><code>/api/assistant/reindex</code></td><td>—</td><td>số chunk đã index</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Ví dụ luồng đầy đủ</h3>
+      <pre><code># 1. tạo sản phẩm
+curl -X POST http://localhost:5199/api/catalog/products \
+  -H "content-type: application/json" -H "x-tenant-id: demo" \
+  -d '{"name":"Mechanical Keyboard","price":129,"initialStock":25}'
+
+# 2. đặt hàng
+curl -X POST http://localhost:5199/api/orders \
+  -H "content-type: application/json" -H "x-tenant-id: demo" \
+  -d '{"productId":"&lt;id&gt;","quantity":2,"customerEmail":"buyer@example.com"}'
+
+# 3. xử lý kho/thanh toán/giao hàng
+curl -X POST http://localhost:5199/api/orders/&lt;orderId&gt;/fulfill \
+  -H "x-tenant-id: demo"
+
+# 4. hỏi trợ lý
+curl -X POST http://localhost:5199/api/assistant/chat \
+  -H "content-type: application/json" -H "x-tenant-id: demo" \
+  -d '{"message":"Trạng thái đơn hàng &lt;orderId&gt;?"}'</code></pre>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="testing">
+      <h2><span class="num">15</span> Testing</h2>
+      <p class="sub">Test thật qua HTTP, database, broker; unit test cho phần RAG.</p>
+
+      <h3>15.1 Phân tầng</h3>
+      <table>
+        <thead><tr><th>Loại</th><th>File</th><th>Nội dung</th></tr></thead>
+        <tbody>
+          <tr><td>Integration HTTP</td><td><code>CommerceEndToEndTests</code></td><td>Tenant, validation, product CRUD, outbox projection, saga happy/compensation, assistant order/RAG/product/reindex</td></tr>
+          <tr><td>Unit RAG</td><td><code>AssistantRagTests</code></td><td>Embedding ranking, chunking, intent extraction</td></tr>
+          <tr><td>Wire format</td><td><code>MessageRoundTripTests</code></td><td>OrderPlacedMessage serialize/deserialize qua LinKitMessageJson</td></tr>
+        </tbody>
+      </table>
+
+      <h3>15.2 Chạy integration</h3>
+      <pre><code>docker compose -f Samples/CommerceSample/docker-compose.yml up -d
+
+$env:LINKIT_COMMERCE_INTEGRATION=1
+dotnet test Samples/CommerceSample.Tests</code></pre>
+      <p>
+        Nếu biến môi trường không được đặt, các test cần Docker sẽ skip và chỉ unit test chạy. Điều này giữ
+        <code>dotnet test</code> ở CI mặc định không phụ thuộc Docker.
+      </p>
+
+      <h3>15.3 Kết quả</h3>
+      <pre><code>Passed! - Failed: 0, Passed: 19, Skipped: 0, Total: 19
+Full solution:
+  Messaging.Tests   298 × 3 TFM  (11 provider tests skipped mỗi TFM)
+  Json.Tests         72 × 3 TFM
+  Generator.Tests    13
+  CommerceSample     19 (khi bật integration)</code></pre>
+
+      <h3>15.4 Test quan trọng</h3>
+      <ul>
+        <li><b>ProductsAreIsolatedBetweenTenants</b> — tenant A không đọc được product tenant B.</li>
+        <li><b>OrderIsPersistedAndTheProjectionConsumesTheOutboxEvent</b> — outbox → RabbitMQ → inbox → projection.</li>
+        <li><b>FulfillmentSagaReservesStockAndCompletes</b> — stock 5 → 3, state Shipped.</li>
+        <li><b>FailedPaymentCompensatesTheReservedStock</b> — payment fail, stock trở lại 4.</li>
+        <li><b>AssistantAnswersOrderStatusFromTheOrdersContract</b> — câu trả lời đơn không qua LLM.</li>
+        <li><b>AssistantRetrievesTheShippingPolicyFromTheKnowledgeBase</b> — RAG trả đúng “1-2 ngày”.</li>
+        <li><b>AssistantCannotReadAnotherTenantsOrder</b> — trợ lý không rò rỉ đơn tenant khác.</li>
+        <li><b>AssistantListsOrdersByEmailInOneRoundTripPerTable</b> — lấy nhiều order + projection trong 2 query, không N+1.</li>
+        <li><b>ComplexQueryPostgreSqlTests</b> — join 4 bảng, GROUP BY/HAVING, EXISTS, LEFT JOIN, tenant filter trên PostgreSQL thật.</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="fixes">
+      <h2><span class="num">16</span> Lỗi đã sửa trong quá trình dựng sample</h2>
+      <p class="sub">Những lỗi chỉ lộ ra khi chạy thật với Docker, không thể thấy bằng đọc code.</p>
+
+      <table>
+        <thead><tr><th>Triệu chứng</th><th>Nguyên nhân</th><th>Cách sửa</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Consumer không xử lý message, log <code>DataSession only implements IAsyncDisposable</code></td>
+            <td>Generated consumer dùng <code>CreateScope()</code> (sync dispose) trong khi scope chứa <code>DataSession</code>.</td>
+            <td>Đổi sang <code>await using var scope = _serviceProvider.CreateAsyncScope()</code>.</td>
+          </tr>
+          <tr>
+            <td>Validation trả 500 thay vì 400</td>
+            <td>Exception handler bind nhầm <code>System.ComponentModel.DataAnnotations.ValidationException</code>.</td>
+            <td>Map rõ <code>global::LinKit.Core.Validation.ValidationException</code> và DataAnnotations riêng.</td>
+          </tr>
+          <tr>
+            <td><code>column "Lines" is of type jsonb but expression is of type text</code></td>
+            <td>Parameter JSON gửi dạng text, PostgreSQL không implicit cast.</td>
+            <td>Thêm cờ <code>Json</code> vào <code>ColumnModel</code> và emit <code>@p::jsonb</code>.</td>
+          </tr>
+          <tr>
+            <td><code>Cannot write DateTime with Kind=UTC to timestamp without time zone</code></td>
+            <td>Npgsql strict Kind với cột <code>timestamp</code>.</td>
+            <td>Chuẩn hoá <code>DateTimeKind.Unspecified</code> trong dialect khi bind PostgreSQL.</td>
+          </tr>
+          <tr>
+            <td><code>Unable to cast object of type 'Int32' to 'Int64'</code></td>
+            <td>Repository cast cứng concurrency token sang <code>long</code>.</td>
+            <td>Dùng <code>Convert.ToInt64(..., InvariantCulture)</code>; test với token <code>int</code>.</td>
+          </tr>
+          <tr>
+            <td><code>Entity tenant does not match session tenant</code> khi seed</td>
+            <td>Insert không tự điền tenant từ session.</td>
+            <td>Repository điền tenant khi giá trị đang trống; vẫn throw nếu entity mang tenant khác.</td>
+          </tr>
+          <tr>
+            <td>POST <code>/api/orders</code> trả 404</td>
+            <td>Group prefix <code>api/orders</code> + route <code>orders</code> → <code>/api/orders/orders</code>.</td>
+            <td>Route tương đối với group: dùng <code>""</code> cho root và <code>"{id}"</code> cho item.</td>
+          </tr>
+          <tr>
+            <td>POST fulfill/chat/reindex đòi body dù không có</td>
+            <td>Generator coi mọi POST là <code>[FromBody]</code>.</td>
+            <td>Dùng <code>AsParameters = true</code> cho command không có body.</td>
+          </tr>
+          <tr>
+            <td>Validator không chạy</td>
+            <td>Không có cơ chế tự scan <code>IValidator&lt;T&gt;</code>.</td>
+            <td>Module đăng ký validator tường minh; behavior resolve <code>IEnumerable&lt;IValidator&lt;T&gt;&gt;</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout info">
+        <p><b>Bài học:</b> sample chạy thật là công cụ review hiệu quả nhất. Nhiều lỗi (async scope, JSONB,
+        DateTime Kind, route prefix) không xuất hiện trong unit test thuần.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="production">
+      <h2><span class="num">17</span> Production checklist</h2>
+      <p class="sub">Sample cố tình đơn giản ở các điểm sau; đây là hướng nâng cấp.</p>
+
+      <div class="grid-2">
+        <div class="tile">
+          <h4>Assistant</h4>
+          <p>
+            Thay <code>KnowledgeBase</code> in-memory bằng pgvector/Qdrant/Azure AI Search sau cùng
+            <code>IKnowledgeBase</code>; thêm auth, rate limit, prompt-injection filter, PII redaction và
+            theo dõi chi phí token.
+          </p>
+        </div>
+        <div class="tile">
+          <h4>Saga</h4>
+          <p>
+            Đăng ký <code>ISagaRepository</code> bền (PostgreSQL) trước <code>AddLinKitSagas</code>; hiện tại
+            sample dùng in-memory repository.
+          </p>
+        </div>
+        <div class="tile">
+          <h4>Secrets</h4>
+          <p>
+            Chuyển connection string/password sang user-secrets, environment hoặc vault; không commit
+            credential thật. Docker compose chỉ dành cho local.
+          </p>
+        </div>
+        <div class="tile">
+          <h4>Observability</h4>
+          <p>
+            Bật OpenTelemetry cho HTTP, Data, outbox, RabbitMQ; log có correlation id; health/readiness tách
+            khỏi liveness.
+          </p>
+        </div>
+        <div class="tile">
+          <h4>Resilience</h4>
+          <p>
+            Thêm timeout/retry/circuit breaker cho external payment/shipping; outbox đã có retry/DLQ. Với
+            Redis cluster, cấu hình theo hướng dẫn LinKit.Caching.
+          </p>
+        </div>
+        <div class="tile">
+          <h4>Data</h4>
+          <p>
+            Tắt <code>AutoSyncSchema</code> ở production nếu schema do pipeline quản lý; chạy migration một
+            lần trong job deploy; backup và retention cho outbox/inbox.
+          </p>
+        </div>
+      </div>
+
+      <h3>Khi tách module thành service</h3>
+      <ol>
+        <li>Thay contract in-process bằng gRPC/HTTP client cùng interface.</li>
+        <li>Chuyển integration event sang broker (đã sẵn sàng).</li>
+        <li>Tách database theo module hoặc giữ shared DB có schema riêng trong giai đoạn đầu.</li>
+        <li>Thay transaction xuyên module bằng saga/outbox; các chỗ đang gọi contract trong transaction cần rà lại.</li>
+      </ol>
+    </section>
+
+    <!-- ============================================================ -->
+    <section class="card" id="files">
+      <h2><span class="num">18</span> File map</h2>
+      <p class="sub">Điểm vào nhanh khi đọc code.</p>
+
+      <table>
+        <thead><tr><th>Chủ đề</th><th>File</th></tr></thead>
+        <tbody>
+          <tr><td>Composition root</td><td><code>Samples/CommerceSample/Program.cs</code></td></tr>
+          <tr><td>Module contract</td><td><code>BuildingBlocks/Modules/IModule.cs</code></td></tr>
+          <tr><td>CQRS marker</td><td><code>BuildingBlocks/CommerceAssembly.cs</code></td></tr>
+          <tr><td>Pipeline behaviors</td><td><code>BuildingBlocks/Behaviors/PipelineBehaviors.cs</code></td></tr>
+          <tr><td>JSON context</td><td><code>BuildingBlocks/Json/CommerceJsonContext.cs</code></td></tr>
+          <tr><td>Tenant middleware</td><td><code>Infrastructure/TenantResolutionMiddleware.cs</code></td></tr>
+          <tr><td>RabbitMQ topology</td><td><code>Infrastructure/RabbitMqTopologyInitializer.cs</code></td></tr>
+          <tr><td>Product + cache + seed</td><td><code>Modules/Catalog/**</code></td></tr>
+          <tr><td>Order + outbox + projection</td><td><code>Modules/Orders/**</code></td></tr>
+          <tr><td>Saga + gateways</td><td><code>Modules/Fulfillment/**</code></td></tr>
+          <tr><td>RAG + chat</td><td><code>Modules/Assistant/**</code>, <code>Knowledge/*.md</code></td></tr>
+          <tr><td>Integration tests</td><td><code>Samples/CommerceSample.Tests/CommerceEndToEndTests.cs</code></td></tr>
+          <tr><td>RAG unit tests</td><td><code>Samples/CommerceSample.Tests/AssistantRagTests.cs</code></td></tr>
+          <tr><td>Hướng dẫn chạy</td><td><code>Samples/CommerceSample/README.md</code></td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <p><b>Tài liệu liên quan:</b> <code>docs/reports/linkit-best-practices.html</code> (đánh giá toàn bộ
+        thư viện LinKit) và <code>quoclinh-web</code> mục <code>docs/linkit</code> cho hướng dẫn package.</p>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<footer>
+  <div class="wrap">
+    CommerceSample implementation guide · LinKit · cập nhật 2026-12-05 ·
+    tài liệu sống cùng source trong <code>Samples/CommerceSample</code>.
+  </div>
+</footer>
+
+</body>
+</html>

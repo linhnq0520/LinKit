@@ -41,7 +41,7 @@ jobs:
       - name: Build
         run: >
           dotnet build LinKit/LinKit.sln --no-restore -c Release
-          -warnaserror:RS2002,IL2026,IL2060,IL2067,IL2072,IL2075,IL2091,IL3050
+          -warnaserror:RS2002,RS2007,IL2026,IL2060,IL2067,IL2072,IL2075,IL2091,IL3050
 
       - name: Test (net8.0, net9.0, net10.0)
         run: dotnet test LinKit/LinKit.sln --no-build -c Release
@@ -72,6 +72,50 @@ jobs:
           line_cov=$(awk -F':' '/Line coverage:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' artifacts/coverage/Summary.txt)
           echo "Measured line coverage: ${line_cov}% (minimum: 44%)"
           awk -v cov="$line_cov" 'BEGIN { exit (cov + 0 >= 44) ? 0 : 1 }'
+
+          # Per-package floors. An aggregate gate hides a regression in one package behind growth in another (for
+          # example RabbitMQ at ~9% next to Caching at ~84%). Each value is a ratchet slightly below the measured
+          # baseline, so it can only move up as tests are added.
+          python3 - <<'PY'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          floors = {
+              "LinKit.Core": 43,
+              "LinKit.Data": 46,
+              "LinKit.Caching": 83,
+              "LinKit.Outbox": 72,
+              "LinKit.Outbox.Data": 67,
+              "LinKit.Resilience": 76,
+              "LinKit.Tenancy": 98,
+              "LinKit.Sagas": 63,
+              "LinKit.Grpc": 25,
+              "LinKit.Messaging.Kafka": 37,
+              "LinKit.Messaging.RabbitMQ": 9,
+          }
+
+          covered = {}
+          valid = {}
+          for path in glob.glob("artifacts/test-results/**/coverage.cobertura.xml", recursive=True):
+              root = ET.parse(path).getroot()
+              for package in root.findall("./packages/package"):
+                  name = package.get("name")
+                  covered[name] = covered.get(name, 0) + int(package.get("lines-covered", 0))
+                  valid[name] = valid.get(name, 0) + int(package.get("lines-valid", 0))
+
+          failed = False
+          for name, floor in sorted(floors.items()):
+              if not valid.get(name):
+                  continue  # this run did not exercise the package
+              rate = covered[name] / valid[name] * 100
+              status = "ok" if rate >= floor else "FAIL"
+              print(f"{name}: {rate:.1f}% (minimum {floor}%) {status}")
+              if rate < floor:
+                  failed = True
+
+          sys.exit(1 if failed else 0)
+          PY
 
       - name: Upload coverage
         if: always()

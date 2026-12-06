@@ -511,6 +511,70 @@ public sealed class CachingRedisTests
         await factoryCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task Redis_ClusterRedirectIsFollowedWhenClusterModeIsEnabled()
+    {
+        using var target = new FakeRedisServer();
+        using (var targetClient = new Resp2RedisClient(OptionsFor(target)))
+        {
+            await targetClient.SetBytesAsync("key", [1, 2, 3], TimeSpan.FromMinutes(1));
+        }
+
+        using var seed = new FakeRedisServer
+        {
+            GetRedirect = $"MOVED 1234 127.0.0.1:{target.Port}",
+        };
+        var options = new LinKitRedisOptions
+        {
+            Host = "127.0.0.1",
+            Port = seed.Port,
+            ClusterMode = true,
+        };
+
+        using var client = new Resp2RedisClient(options);
+        byte[]? value = await client.GetBytesAsync("key");
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, value);
+    }
+
+    [Fact]
+    public async Task Redis_ClusterRedirectFailsFastWhenClusterModeIsDisabled()
+    {
+        using var seed = new FakeRedisServer
+        {
+            GetRedirect = "MOVED 1234 127.0.0.1:1",
+        };
+
+        using var client = new Resp2RedisClient(
+            new LinKitRedisOptions
+            {
+                Host = "127.0.0.1",
+                Port = seed.Port,
+            }
+        );
+
+        var error = await Assert.ThrowsAsync<RedisServerException>(() =>
+            client.GetBytesAsync("key")
+        );
+        Assert.Contains("ClusterMode", error.Message);
+    }
+
+    [Fact]
+    public async Task Redis_IdleConnectionIsValidatedWithPingBeforeReuse()
+    {
+        using var server = new FakeRedisServer();
+        var options = OptionsFor(server);
+        options.IdlePingAfter = TimeSpan.FromMilliseconds(1);
+
+        using var client = new Resp2RedisClient(options);
+        await client.SetBytesAsync("key", [9], TimeSpan.FromMinutes(1));
+
+        // Let the pooled connection become "idle" so the next rent must PING it first.
+        await Task.Delay(15);
+
+        Assert.Equal(new byte[] { 9 }, await client.GetBytesAsync("key"));
+    }
+
     /// <summary>
     /// Minimal in-process RESP2 server (GET/SET/DEL/EXISTS/TTL/PEXPIRE/INCRBY/MGET/MSET/SCAN/AUTH/SELECT) so the
     /// client and the hybrid provider can be tested without a real Redis instance.
@@ -525,6 +589,9 @@ public sealed class CachingRedisTests
         public string? AuthError { get; init; }
         public string? SelectError { get; init; }
         public string? GetError { get; init; }
+
+        /// <summary>When set, GET answers with this error (for example <c>MOVED 0 127.0.0.1:6380</c>).</summary>
+        public string? GetRedirect { get; init; }
         public bool StallResponses { get; init; }
         public bool ChunkWrites { get; init; }
         public string? AuthenticatedUser { get; private set; }
@@ -623,8 +690,14 @@ public sealed class CachingRedisTests
                     return Ascii(AuthError is null ? "+OK\r\n" : $"-{AuthError}\r\n");
                 case "SELECT":
                     return Ascii(SelectError is null ? "+OK\r\n" : $"-{SelectError}\r\n");
+                case "PING":
+                    return Ascii("+PONG\r\n");
                 case "GET":
                 {
+                    if (GetRedirect is not null)
+                    {
+                        return Ascii($"-{GetRedirect}\r\n");
+                    }
                     if (GetError is not null)
                     {
                         return Ascii($"-{GetError}\r\n");

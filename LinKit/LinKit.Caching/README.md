@@ -87,7 +87,7 @@ var cached = await cache.GetAsync<List<Product>>("catalog:featured", cancellatio
 await cache.RemoveAsync("catalog:featured", cancellationToken);
 ```
 
-Use stable, namespaced keys and avoid putting secrets or raw personal data in cache keys. In-memory entries are process-local and are not shared between application instances. Capacity/LRU eviction is best-effort under concurrent writes; it is not a distributed cache or strict memory quota.
+Use stable, namespaced keys and avoid putting secrets or raw personal data in cache keys. In-memory entries are process-local and are not shared between application instances. The in-memory capacity cap is enforced atomically on writes (capacity check, eviction and insertion share one critical section); it is not a distributed cache or strict memory quota.
 
 ## Implement a distributed provider
 
@@ -97,7 +97,7 @@ Implement `ICacheProvider` and register the implementation after `AddLinKitCachi
 builder.Services.AddSingleton<ICacheProvider, RedisCacheProvider>();
 ```
 
-The interface includes `GetAsync`, `SetAsync`, `RemoveAsync`, and a default `GetOrCreateAsync`. The default method does not guarantee single-flight across concurrent callers; implement provider-specific coordination if that behavior is required. `ICacheKeyResolver<TRequest>` is a contract for a typed key resolver and must be implemented/registered by the application when used; this package does not currently generate cache-key resolvers.
+The interface includes `GetAsync`, `SetAsync`, `RemoveAsync`, and a default `GetOrCreateAsync`. The default method does not guarantee single-flight across concurrent callers; implement provider-specific coordination if that behavior is required. Both built-in providers single-flight factory calls, reject a factory result that raced a Set/Remove (and prefix invalidation), and serialize per-key writes through a gate. The in-memory provider also registers a flight under a registration gate shared with Set/Remove, and eviction scans a bounded sample instead of the whole cache. `ICacheKeyResolver<TRequest>` is a contract for a typed key resolver and must be implemented/registered by the application when used; this package does not currently generate cache-key resolvers.
 
 `[CacheAside]` and `[InvalidateCache]` were **removed** in LinKit.Core 4.0.0. They only carried metadata and never cached or invalidated anything, so they were dropped instead of kept as an API that promises behavior it cannot deliver. Call `ICacheProvider.GetOrCreateAsync` and `RemoveAsync`/`RemoveByPrefixAsync` explicitly.
 
@@ -111,3 +111,14 @@ The in-memory provider uses statically typed generic APIs and does not require r
 
 MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main/LICENSE).
 
+
+## Reliability hardening
+
+- `ICacheProvider.TryGetAsync` reports found state explicitly, so a cached `0`, `false`, `Guid.Empty` or `null` is a hit. The default `GetOrCreateAsync` uses it instead of comparing against `default(T)`.
+- `InMemoryCacheProvider` evicts a bounded sample (approximate LRU) instead of sorting the whole cache on every write once it is full.
+- `Resp2RedisClient` bounds the total number of sockets (not just pooled ones), caps bulk (`512 MB`) and array (`1M` element) replies, and treats both as protocol violations.
+
+### Cluster and connection health
+
+- `LinKitRedisOptions.ClusterMode` follows `MOVED`/`ASK` redirects (single-key commands). When disabled, a redirect is reported as a configuration error instead of taking the cache down.
+- `IdlePingAfter` (default 30 s) validates an idle pooled connection with `PING` before reuse; `PingTimeout` bounds that check.

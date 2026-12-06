@@ -52,7 +52,11 @@ public class SchemaSynchronizer : ISchemaSynchronizer
         var dialect = SqlDialectFactory.GetDialect(_connectionFactory.Dialect);
         var tables = _schemaProviders
             .SelectMany(p => p.GetTables())
-            .GroupBy(t => t.TableName, StringComparer.OrdinalIgnoreCase)
+            // Group by the qualified name: sales.Orders and archive.Orders are different tables in SQL Server/PostgreSQL.
+            .GroupBy(
+                t => (t.Schema, t.TableName),
+                new SchemaTableComparer()
+            )
             .Select(g => g.Last())
             .ToList();
 
@@ -116,10 +120,14 @@ public class SchemaSynchronizer : ISchemaSynchronizer
                             }
                             catch (Exception ex)
                             {
-                                _logger?.LogDebug(
+                                // MySQL has no CREATE INDEX IF NOT EXISTS (and no transactional DDL), so a failure
+                                // here usually means an index exists under a different definition or a concurrent
+                                // starter won the race. Surface it instead of hiding it at Debug.
+                                _logger?.LogWarning(
                                     ex,
-                                    "Index '{Index}' creation skipped or already managed by database.",
-                                    idxName
+                                    "Could not create index '{Index}' on table '{Table}'.",
+                                    idxName,
+                                    table.TableName
                                 );
                             }
                         }
@@ -139,10 +147,11 @@ public class SchemaSynchronizer : ISchemaSynchronizer
                         }
                         catch (Exception ex)
                         {
-                            _logger?.LogDebug(
+                            _logger?.LogWarning(
                                 ex,
-                                "Composite index '{Index}' creation skipped.",
-                                idx.IndexName
+                                "Could not create composite index '{Index}' on table '{Table}'.",
+                                idx.IndexName,
+                                table.TableName
                             );
                         }
                     }
@@ -229,5 +238,22 @@ public class SchemaSynchronizer : ISchemaSynchronizer
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private sealed class SchemaTableComparer
+        : IEqualityComparer<(string? Schema, string TableName)>
+    {
+        public bool Equals(
+            (string? Schema, string TableName) x,
+            (string? Schema, string TableName) y
+        ) =>
+            string.Equals(x.TableName, y.TableName, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.Schema, y.Schema, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string? Schema, string TableName) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.TableName),
+                obj.Schema is null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Schema)
+            );
     }
 }

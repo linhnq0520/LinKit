@@ -72,9 +72,14 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
     /// <summary>Generated mapping used to translate entities to rows and back.</summary>
     public EntityMap<TEntity, TKey> Mapping { get; } = map;
 
+    // The table accessor and key column are immutable; creating them once per repository instance removes their
+    // per-column allocations (and the projection array) from every Query()/Find/Delete call on the hot path.
+    private readonly Table<TEntity> _table = map.Table("entity");
+    private readonly Column<TKey> _keyColumn = new("entity", map.Model.Key);
+
     /// <summary>Starts a query over the entity table.</summary>
     /// <returns>A query builder bound to <see cref="Session"/>.</returns>
-    public Query<TEntity> Query() => Session.From(Mapping.Table("entity"));
+    public Query<TEntity> Query() => Session.From(_table);
 
     /// <summary>Loads the entity with the given key.</summary>
     /// <param name="key">Primary key value.</param>
@@ -82,7 +87,7 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
     /// <returns>The entity, or <see langword="null"/> when no visible row matches.</returns>
     public Task<TEntity?> FindAsync(TKey key, CancellationToken ct = default) =>
         Query()
-            .Where(new Column<TKey>("entity", Mapping.Model.Key).Equal(key))
+            .Where(_keyColumn.Equal(key))
             .SingleOrDefaultAsync(ct);
 
     /// <summary>Alias of <see cref="FindAsync"/> kept for readability at call sites.</summary>
@@ -124,7 +129,7 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
     /// <param name="ct">Token used to cancel the command.</param>
     /// <returns><see langword="true"/> when the row exists.</returns>
     public Task<bool> ExistsAsync(TKey id, CancellationToken ct = default) =>
-        Query().Where(new Column<TKey>("entity", Mapping.Model.Key).Equal(id)).AnyAsync(ct);
+        Query().Where(_keyColumn.Equal(id)).AnyAsync(ct);
 
     /// <summary>
     /// Loads every entity whose key is in <paramref name="keys"/> with one chunked <c>key IN (...)</c> statement per
@@ -140,7 +145,7 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
         var distinct = keys.Distinct().ToArray();
         if (distinct.Length == 0)
             return [];
-        var key = new Column<TKey>("entity", Mapping.Model.Key);
+        var key = _keyColumn;
         var chunkSize = Math.Max(1, Session.Dialect.MaxInItems);
         var results = new List<TEntity>(distinct.Length);
         foreach (var chunk in distinct.Chunk(chunkSize))
@@ -227,7 +232,7 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
             {
                 if (string.IsNullOrWhiteSpace(Session.TenantId))
                     throw new InvalidOperationException("A tenant is required for this write.");
-                if (!insert && string.IsNullOrEmpty(values[index] as string))
+                if (string.IsNullOrEmpty(values[index] as string))
                     values[index] = Session.TenantId;
                 if (!Equals(values[index], Session.TenantId))
                     throw new InvalidOperationException(
@@ -401,7 +406,8 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
             var column = Mapping.Model.Columns[index];
             if (column.Version)
             {
-                version = (long)values[index]!;
+                // The concurrency property may be int, short or long; the SQL parameter only needs a numeric value.
+                version = Convert.ToInt64(values[index], CultureInfo.InvariantCulture);
                 _ = checked(version.Value + 1);
                 sets.Add(
                     Session.Dialect.Quote(column.Name)
@@ -454,8 +460,8 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
     {
         var writer = new SqlWriter(Session.Dialect, Session.TenantId);
         var where = WhereKey(writer, key, expectedVersion);
-        var soft = Mapping.Model.Columns.SingleOrDefault(column => column.SoftDelete);
-        var version = Mapping.Model.Columns.SingleOrDefault(column => column.Version);
+        var soft = Mapping.Model.SoftDeleteColumn;
+        var version = Mapping.Model.VersionColumn;
         var table = Session.Dialect.Table(Mapping.Model);
         var deletedValue =
             soft?.Type == DbType.Boolean ? Session.Dialect.True : "CURRENT_TIMESTAMP";
@@ -521,11 +527,15 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
 
     /// <summary>
     /// Inserts all entities using multi-row <c>INSERT INTO t (...) VALUES (...), (...)</c> statements, chunked by the
-    /// provider parameter limit and the requested batch size. Generated keys are read back with
-    /// <c>OUTPUT INSERTED</c> (SQL Server) or <c>RETURNING</c> (PostgreSQL, SQLite) and assigned to the entities in
-    /// insertion order. The per-row loop is kept as the documented fallback for providers without multi-row insert
-    /// support (Oracle), providers that cannot return a batch of generated keys (MySQL), and keyless tables.
+    /// provider parameter limit and the requested batch size.
     /// </summary>
+    /// <remarks>
+    /// When the primary key is generated, rows are inserted one at a time inside a single transaction. SQL Server's
+    /// <c>OUTPUT</c> and PostgreSQL/SQLite <c>RETURNING</c> do not guarantee that generated keys come back in the order
+    /// of the <c>VALUES</c> list, so assigning them positionally could write another row's identity into an entity.
+    /// Keyless tables and providers without multi-row insert support (Oracle, MySQL with a generated key) also use the
+    /// per-row path.
+    /// </remarks>
     public async Task InsertRangeAsync(
         IEnumerable<TEntity> entities,
         int batchSize,
@@ -543,10 +553,11 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
             .Where(item => !item.column.Generated)
             .ToArray();
         var identity = Mapping.Model.Key.Generated;
+        // A generated key can only be correlated with its row through the insertion order, which the providers do not
+        // guarantee for a multi-row VALUES list. Insert those rows one at a time (still inside one transaction) rather
+        // than risk writing another row's identity into an entity.
         var batched =
-            columns.Length > 0
-            && Session.Dialect.SupportsMultiRowInsert
-            && (!identity || Session.Dialect.SupportsBatchInsertIdentity);
+            columns.Length > 0 && !identity && Session.Dialect.SupportsMultiRowInsert;
 
         await using var transaction = Session.HasTransaction
             ? null
@@ -667,7 +678,7 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
             throw new NotSupportedException("Entity has no writable columns.");
 
         var dialect = Session.Dialect;
-        var version = Mapping.Model.Columns.SingleOrDefault(column => column.Version);
+        var version = Mapping.Model.VersionColumn;
         var versionIndex = -1;
         for (var index = 0; index < Mapping.Model.Columns.Count; index++)
         {
@@ -686,7 +697,7 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
         }
         else
         {
-            var tenantCount = Mapping.Model.Columns.Count(column => column.Tenant);
+            var tenantCount = Mapping.Model.TenantColumnCount;
             var perRow = setColumns.Length + 1 + (version is null ? 0 : 1);
             var rows = RowsPerStatement(perRow, batchSize, tenantCount);
             // MySQL reports matched rows only when they actually change; the version bump guarantees a change
@@ -851,17 +862,19 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
     {
         ArgumentNullException.ThrowIfNull(ids);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
-        var keys = Materialize(ids);
-        if (keys.Count == 0)
+        // De-duplicate: the affected-row assertion below compares against the number of distinct keys, so a repeated
+        // id would otherwise report a concurrency failure for a correct delete.
+        var keys = Materialize(ids).Distinct().ToArray();
+        if (keys.Length == 0)
             return;
 
         var dialect = Session.Dialect;
         var key = Mapping.Model.Key;
-        var soft = Mapping.Model.Columns.SingleOrDefault(column => column.SoftDelete);
-        var version = Mapping.Model.Columns.SingleOrDefault(column => column.Version);
+        var soft = Mapping.Model.SoftDeleteColumn;
+        var version = Mapping.Model.VersionColumn;
         var table = dialect.Table(Mapping.Model);
         var deletedValue = soft?.Type == DbType.Boolean ? dialect.True : "CURRENT_TIMESTAMP";
-        var tenantCount = Mapping.Model.Columns.Count(column => column.Tenant);
+        var tenantCount = Mapping.Model.TenantColumnCount;
         var limit = RowsPerStatement(1, batchSize, tenantCount);
 
         await using var transaction = Session.HasTransaction
@@ -905,7 +918,7 @@ public class Repository<TEntity, TKey>(DataSession session, EntityMap<TEntity, T
         // MySQL reports matched rows only when they change; the version bump makes a soft delete always change a row.
         if (soft is null || version is not null || dialect.Kind != DatabaseKind.MySql)
         {
-            if (affectedTotal != keys.Count)
+            if (affectedTotal != keys.Length)
             {
                 throw new DataConcurrencyException(
                     "Delete expected every selected row to be visible with the original version."

@@ -27,6 +27,22 @@ public class RabbitMqOptions
     /// <summary>Number of unacknowledged deliveries allowed per consumer channel.</summary>
     public ushort PrefetchCount { get; set; } = 50;
 
+    /// <summary>
+    /// How many consumer callbacks may run concurrently on one channel. The RabbitMQ client defaults to 1, which makes
+    /// <see cref="PrefetchCount"/> only a buffer size: exactly one handler runs at a time. Raise it for I/O-bound
+    /// handlers.
+    /// </summary>
+    public ushort DispatchConcurrency { get; set; } = 1;
+
+    /// <summary>AMQP heartbeat interval requested from the broker; zero lets the client decide.</summary>
+    public TimeSpan RequestedHeartbeat { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Whether the connection uses TLS (AMQP over TLS, usually port 5671).</summary>
+    public bool UseTls { get; set; }
+
+    /// <summary>Maximum time a publisher waits for a broker confirm before treating the publish as failed.</summary>
+    public TimeSpan PublisherConfirmTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Size of the channel pool used by producers; larger values trade broker sockets for throughput.</summary>
     public int ChannelPoolSize { get; set; } = 64;
 
@@ -74,6 +90,12 @@ public class RabbitMqOptions
             errors.Add("UserName must not be empty.");
         if (ChannelPoolSize <= 0)
             errors.Add("ChannelPoolSize must be greater than zero.");
+        if (DispatchConcurrency == 0)
+            errors.Add("DispatchConcurrency must be at least 1.");
+        if (RequestedHeartbeat < TimeSpan.Zero)
+            errors.Add("RequestedHeartbeat cannot be negative.");
+        if (PublisherConfirmTimeout <= TimeSpan.Zero)
+            errors.Add("PublisherConfirmTimeout must be greater than zero.");
         if (!IsKnownExchangeType(DefaultExchangeType))
             errors.Add("DefaultExchangeType must be one of direct, topic, fanout or headers.");
 

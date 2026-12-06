@@ -52,6 +52,29 @@ public interface ICacheProvider
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Looks up <paramref name="key"/> and reports whether the entry exists. Unlike <see cref="GetAsync{T}"/>, a cached
+    /// <c>0</c>, <c>false</c>, <c>Guid.Empty</c> or <c>null</c> is reported as found instead of being indistinguishable
+    /// from a miss.
+    /// </summary>
+    /// <remarks>
+    /// Providers that override this member get exact semantics. The default implementation falls back to
+    /// <see cref="GetAsync{T}"/> and therefore cannot distinguish a cached <see langword="null"/> from a miss.
+    /// </remarks>
+    ValueTask<(bool Found, T? Value)> TryGetAsync<T>(
+        string key,
+        CancellationToken cancellationToken = default
+    ) => TryGetFallbackAsync<T>(key, cancellationToken);
+
+    private async ValueTask<(bool Found, T? Value)> TryGetFallbackAsync<T>(
+        string key,
+        CancellationToken cancellationToken
+    )
+    {
+        var value = await GetAsync<T>(key, cancellationToken).ConfigureAwait(false);
+        return (value is not null, value);
+    }
+
     /// <summary>Returns the cached value or creates it. Providers should make concurrent misses single-flight.</summary>
     async ValueTask<T> GetOrCreateAsync<T>(
         string key,
@@ -60,9 +83,9 @@ public interface ICacheProvider
         CancellationToken cancellationToken = default
     )
     {
-        var cached = await GetAsync<T>(key, cancellationToken).ConfigureAwait(false);
-        if (cached is not null && !EqualityComparer<T>.Default.Equals(cached, default!))
-            return cached;
+        var (found, cached) = await TryGetAsync<T>(key, cancellationToken).ConfigureAwait(false);
+        if (found)
+            return cached!;
         var value = await factory(cancellationToken).ConfigureAwait(false);
         await SetAsync(key, value, ttl, null, cancellationToken).ConfigureAwait(false);
         return value;
@@ -117,8 +140,15 @@ public class InMemoryCacheProvider : ICacheProvider
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
     private readonly SingleFlight<string> _flight = new(DefaultFlightMaxLifetime);
 
-    private void InvalidateFlight(string key) => _flight.Invalidate(key);
+    // Capacity check, eviction and insertion are one critical section; otherwise several writers can all observe
+    // room and push the cache above _maxCapacity. Reads stay lock-free.
+    private readonly object _writeGate = new();
 
+    // Cache lookup + flight registration are serialized with Set/Remove/prefix invalidation. Holding this gate (rather
+    // than the write gate) while a factory starts means unrelated writes are not blocked by synchronous factory work.
+    private readonly object _registrationGate = new();
+
+    private void InvalidateFlight(string key) => _flight.Invalidate(key);
     /// <summary>Creates a cache with the default capacity of 10,000 entries and the system clock.</summary>
     public InMemoryCacheProvider()
         : this(DefaultMaxCapacity, null) { }
@@ -144,8 +174,16 @@ public class InMemoryCacheProvider : ICacheProvider
         return ValueTask.FromResult(TryGetValue<T>(key, out var value) ? value : default);
     }
 
-    /// <summary>Hit/miss lookup that does not depend on default(T): 0, false, Guid.Empty and cached null are hits.</summary>
-    internal bool TryGetFound<T>(string key, out T value) => TryGetValue<T>(key, out value);
+    /// <inheritdoc/>
+    public ValueTask<(bool Found, T? Value)> TryGetAsync<T>(
+        string key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        bool found = TryGetValue<T>(key, out var value);
+        return ValueTask.FromResult<(bool, T?)>((found, value));
+    }
 
     private bool TryGetValue<T>(string key, out T value)
     {
@@ -198,12 +236,20 @@ public class InMemoryCacheProvider : ICacheProvider
                 nameof(sliding),
                 "Sliding expiration must be positive."
             );
-        InvalidateFlight(key);
-        SetCore(key, value, ttl, sliding);
+        // Invalidate and write under the same gate: GetOrCreate checks the cache and registers its flight under this
+        // gate too, so a new flight cannot slip between the invalidation and the write.
+        lock (_registrationGate)
+        {
+            lock (_writeGate)
+            {
+                InvalidateFlight(key);
+                SetCoreNoLock(key, value, ttl, sliding);
+            }
+        }
         return ValueTask.CompletedTask;
     }
 
-    private void SetCore<T>(string key, T value, TimeSpan? ttl, TimeSpan? sliding)
+    private void SetCoreNoLock<T>(string key, T value, TimeSpan? ttl, TimeSpan? sliding)
     {
         var now = Now;
 
@@ -219,7 +265,9 @@ public class InMemoryCacheProvider : ICacheProvider
         };
     }
 
-    // Hard cap: drop expired entries first, then least-recently-used until below the limit.
+    // Hard cap: drop expired entries found in a bounded scan, then evict the oldest entries of a bounded sample.
+    // Sorting or scanning the whole cache on every write once it is full is an O(n) cliff on the hottest path; an
+    // approximate LRU is enough for a process-local cache and keeps eviction O(sample).
     private void EvictToMakeRoom(DateTime now)
     {
         var collection =
@@ -227,8 +275,16 @@ public class InMemoryCacheProvider : ICacheProvider
                 string,
                 CacheEntry
             >>)_cache;
+
+        int toRemove = Math.Max(1, _maxCapacity / 10);
+        int sampleSize = Math.Min(_cache.Count, Math.Max(toRemove * 4, 64));
+        int expiredScanBudget = Math.Min(_cache.Count, Math.Max(sampleSize, 64));
+
+        int scanned = 0;
         foreach (var kvp in _cache)
         {
+            if (scanned++ >= expiredScanBudget)
+                break;
             if (kvp.Value.IsExpired(now))
                 collection.Remove(kvp);
         }
@@ -236,9 +292,26 @@ public class InMemoryCacheProvider : ICacheProvider
         if (_cache.Count < _maxCapacity)
             return;
 
-        int toRemove = Math.Max(1, _maxCapacity / 10);
-        foreach (var kvp in _cache.OrderBy(k => k.Value.LastAccessedUtc).Take(toRemove))
-            collection.Remove(kvp);
+        var sample = new List<KeyValuePair<string, CacheEntry>>(sampleSize);
+        foreach (var kvp in _cache)
+        {
+            if (sample.Count >= sampleSize)
+                break;
+            sample.Add(kvp);
+        }
+
+        sample.Sort(static (left, right) =>
+            left.Value.LastAccessedUtc.CompareTo(right.Value.LastAccessedUtc)
+        );
+
+        int removed = 0;
+        foreach (var kvp in sample)
+        {
+            if (removed >= toRemove)
+                break;
+            if (collection.Remove(kvp))
+                removed++;
+        }
     }
 
     /// <inheritdoc/>
@@ -248,7 +321,7 @@ public class InMemoryCacheProvider : ICacheProvider
     /// produced after a concurrent <see cref="RemoveAsync"/> or <see cref="SetAsync{T}"/> is not written back, which
     /// prevents a stale value from resurrecting an invalidated key.
     /// </remarks>
-    public ValueTask<T> GetOrCreateAsync<T>(
+    public async ValueTask<T> GetOrCreateAsync<T>(
         string key,
         Func<CancellationToken, Task<T>> factory,
         TimeSpan? ttl = null,
@@ -256,12 +329,19 @@ public class InMemoryCacheProvider : ICacheProvider
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (TryGetValue<T>(key, out var cached))
-            return ValueTask.FromResult(cached);
 
-        // Single-flight: concurrent misses share one factory call. The factory receives the flight token, which is
-        // only cancelled once every waiter has given up, so a cancelled caller cannot fail the others.
-        return _flight.RunAsync(key, factory, Publish, cancellationToken);
+        ValueTask<T> pending;
+        // Cache lookup and flight registration are one critical section relative to Set/Remove/prefix invalidation.
+        // Otherwise a flight registered just after an invalidation but before the write could publish a stale result.
+        lock (_registrationGate)
+        {
+            if (TryGetValue<T>(key, out var cached))
+                return cached;
+
+            pending = _flight.RunAsync(key, factory, Publish, cancellationToken);
+        }
+
+        return await pending.ConfigureAwait(false);
 
         ValueTask Publish(SingleFlight<string>.Flight current, T created)
         {
@@ -269,9 +349,14 @@ public class InMemoryCacheProvider : ICacheProvider
             {
                 throw new ArgumentOutOfRangeException(nameof(ttl), "TTL must be positive.");
             }
-            // Atomic with respect to Set/Remove: a concurrent invalidation drops this (stale) result from the cache.
-            if (!current.Invalidated)
-                SetCore(key, created, ttl, null);
+
+            // The check and the write share the write gate; Set/Remove use the same order, so this publisher cannot
+            // overwrite a newer value or resurrect a removed key.
+            lock (_writeGate)
+            {
+                if (!current.Invalidated)
+                    SetCoreNoLock(key, created, ttl, null);
+            }
             return ValueTask.CompletedTask;
         }
     }
@@ -280,8 +365,14 @@ public class InMemoryCacheProvider : ICacheProvider
     /// <remarks>Any in-flight factory for this key is invalidated so its result is not cached.</remarks>
     public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
-        InvalidateFlight(key);
-        _cache.TryRemove(key, out _);
+        lock (_registrationGate)
+        {
+            lock (_writeGate)
+            {
+                InvalidateFlight(key);
+                _cache.TryRemove(key, out _);
+            }
+        }
         return ValueTask.CompletedTask;
     }
 
@@ -295,22 +386,29 @@ public class InMemoryCacheProvider : ICacheProvider
     {
         ArgumentNullException.ThrowIfNull(keyPrefix);
         cancellationToken.ThrowIfCancellationRequested();
-        if (keyPrefix.Length == 0)
-        {
-            var all = _cache.Count;
-            foreach (var key in _cache.Keys)
-                RemoveAsync(key, cancellationToken);
-            return ValueTask.FromResult(all);
-        }
 
         var removed = 0;
-        foreach (var key in _cache.Keys)
+        lock (_registrationGate)
         {
-            if (!key.StartsWith(keyPrefix, StringComparison.Ordinal))
-                continue;
-            InvalidateFlight(key);
-            if (_cache.TryRemove(key, out _))
-                removed++;
+            lock (_writeGate)
+            {
+                // Invalidate flights even when their key is not in the cache yet, and do it under the write gate so a
+                // GetOrCreate cannot register a new flight between invalidation and removal.
+                _flight.InvalidateWhere(key =>
+                    keyPrefix.Length == 0 || key.StartsWith(keyPrefix, StringComparison.Ordinal)
+                );
+
+                foreach (var key in _cache.Keys)
+                {
+                    if (
+                        keyPrefix.Length != 0
+                        && !key.StartsWith(keyPrefix, StringComparison.Ordinal)
+                    )
+                        continue;
+                    if (_cache.TryRemove(key, out _))
+                        removed++;
+                }
+            }
         }
         return ValueTask.FromResult(removed);
     }

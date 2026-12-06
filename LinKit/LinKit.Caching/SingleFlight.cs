@@ -39,6 +39,17 @@ internal sealed class SingleFlight<TKey>
         }
     }
 
+    /// <summary>Marks every running flight whose key matches <paramref name="predicate"/> as stale.</summary>
+    public void InvalidateWhere(Func<TKey, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        foreach (var pair in _flights)
+        {
+            if (predicate(pair.Key))
+                pair.Value.Invalidate();
+        }
+    }
+
     /// <summary>
     /// Returns the value produced by <paramref name="factory"/>, invoking it at most once per key while a flight
     /// is in progress. <paramref name="publish"/> runs only on the owner of the flight and decides whether the

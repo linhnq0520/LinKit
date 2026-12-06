@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Globalization;
+using Microsoft.Extensions.Logging;
 
 namespace LinKit.Core.BackgroundJobs;
 
@@ -11,43 +13,129 @@ public static class Scheduler
 {
     private static readonly TimeSpan DefaultErrorDelay = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// Smallest delay the scheduler will return. A zero or negative interval is rejected instead of turning the
+    /// runner loop into a CPU spin.
+    /// </summary>
+    private static readonly TimeSpan MinimumDelay = TimeSpan.FromMilliseconds(100);
+
     private static readonly ConcurrentDictionary<string, TimeZoneInfo> _tzCache = new();
+
+    /// <summary>
+    /// Formats accepted for <see cref="JobConfig.TimeOfDay"/>. Parsing is culture invariant on purpose: the same
+    /// configuration must produce the same schedule on every machine, regardless of the server locale.
+    /// </summary>
+    private static readonly string[] TimeOfDayFormats = ["HH:mm:ss", "H:mm:ss", "HH:mm", "H:mm"];
 
     /// <summary>
     /// Returns the delay to wait before the next execution of <paramref name="config"/>.
     /// </summary>
     /// <param name="config">Job whose schedule is evaluated.</param>
+    /// <param name="logger">Optional logger that receives a warning when the configuration cannot be evaluated.</param>
     /// <returns>
     /// A non-negative delay. When the configuration cannot be evaluated (for example an unparsable
     /// <see cref="JobConfig.TimeOfDay"/>), a five-minute retry delay is returned instead of throwing, so a single bad
     /// job never stops the manager.
     /// </returns>
-    public static TimeSpan GetNextDelay(JobConfig config) =>
-        GetNextDelay(config, DateTime.UtcNow);
+    public static TimeSpan GetNextDelay(JobConfig config, ILogger? logger = null) =>
+        GetNextDelay(config, DateTime.UtcNow, logger);
 
-    internal static TimeSpan GetNextDelay(JobConfig config, DateTime nowUtc)
+    internal static TimeSpan GetNextDelay(
+        JobConfig config,
+        DateTime nowUtc,
+        ILogger? logger = null
+    )
     {
+        ArgumentNullException.ThrowIfNull(config);
+
         try
         {
             var delay = config.ScheduleType switch
             {
-                ScheduleType.Daily => GetNextDailyDelay(config, nowUtc),
-                ScheduleType.Weekly => GetNextWeeklyDelay(config, nowUtc),
-                ScheduleType.Monthly => GetNextMonthlyDelay(config, nowUtc),
-                _ => TimeSpan.FromSeconds(config.TimeIntervalSeconds),
+                ScheduleType.Daily => GetNextDailyDelay(config, nowUtc, logger),
+                ScheduleType.Weekly => GetNextWeeklyDelay(config, nowUtc, logger),
+                ScheduleType.Monthly => GetNextMonthlyDelay(config, nowUtc, logger),
+                _ => GetIntervalDelay(config, logger),
             };
 
-            return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
+            if (delay < MinimumDelay)
+            {
+                logger?.LogWarning(
+                    "Job [{Job}] produced a delay of {Delay}. Clamping to {MinimumDelay} to avoid a busy loop.",
+                    config.Name,
+                    delay,
+                    MinimumDelay
+                );
+                return MinimumDelay;
+            }
+
+            return delay;
         }
-        catch
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            logger?.LogError(
+                ex,
+                "Could not evaluate the schedule of job [{Job}]; retrying in {Delay}.",
+                config.Name,
+                DefaultErrorDelay
+            );
             return DefaultErrorDelay;
         }
     }
 
+    private static TimeSpan GetIntervalDelay(JobConfig config, ILogger? logger)
+    {
+        if (double.IsNaN(config.TimeIntervalSeconds) || config.TimeIntervalSeconds <= 0)
+        {
+            logger?.LogWarning(
+                "Job [{Job}] has an interval of {Seconds} seconds. A positive interval is required; retrying in {Delay}.",
+                config.Name,
+                config.TimeIntervalSeconds,
+                DefaultErrorDelay
+            );
+            return DefaultErrorDelay;
+        }
+
+        // Clamp absurdly large intervals so TimeSpan.FromSeconds cannot overflow.
+        double seconds = Math.Min(config.TimeIntervalSeconds, TimeSpan.MaxValue.TotalSeconds / 2);
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private static bool TryParseTimeOfDay(
+        string? value,
+        JobConfig config,
+        ILogger? logger,
+        out TimeSpan timeOfDay
+    )
+    {
+        if (
+            !string.IsNullOrWhiteSpace(value)
+            && TimeOnly.TryParseExact(
+                value.Trim(),
+                TimeOfDayFormats,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var parsed
+            )
+        )
+        {
+            timeOfDay = parsed.ToTimeSpan();
+            return true;
+        }
+
+        logger?.LogWarning(
+            "Job [{Job}] has an invalid TimeOfDay value '{TimeOfDay}'. Expected one of: {Formats}.",
+            config.Name,
+            value,
+            string.Join(", ", TimeOfDayFormats)
+        );
+        timeOfDay = default;
+        return false;
+    }
+
     #region TimeZone
 
-    private static TimeZoneInfo ResolveTimeZone(JobConfig config)
+    private static TimeZoneInfo ResolveTimeZone(JobConfig config, ILogger? logger)
     {
         if (!string.IsNullOrWhiteSpace(config.TimeZoneId))
         {
@@ -59,8 +147,14 @@ public static class Scheduler
                     {
                         return TimeZoneInfo.FindSystemTimeZoneById(id);
                     }
-                    catch
+                    catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
                     {
+                        logger?.LogWarning(
+                            ex,
+                            "Job [{Job}] refers to unknown time zone '{TimeZoneId}'. Falling back to UTC.",
+                            config.Name,
+                            id
+                        );
                         return TimeZoneInfo.Utc;
                     }
                 }
@@ -86,6 +180,12 @@ public static class Scheduler
                         )
                 );
             }
+
+            logger?.LogWarning(
+                "Job [{Job}] has an out-of-range UtcOffsetHours value {Offset}. Valid range is -14 to +14; using UTC.",
+                config.Name,
+                offsetHours
+            );
         }
 
         return TimeZoneInfo.Utc;
@@ -100,10 +200,12 @@ public static class Scheduler
 
     private static DateTime SafeConvertToUtc(DateTime localTime, TimeZoneInfo tz)
     {
-        // DST invalid time (spring forward)
-        if (tz.IsInvalidTime(localTime))
+        // DST invalid time (spring forward). Walk forward in bounded steps instead of assuming a one-hour gap:
+        // some zones skip 30 minutes and a gap can start at midnight.
+        var guard = 0;
+        while (tz.IsInvalidTime(localTime) && guard++ < 96)
         {
-            localTime = localTime.AddHours(1);
+            localTime = localTime.AddMinutes(15);
         }
 
         // Ambiguous local time (daylight saving fall-back): pick the earlier offset so the job runs in the first pass.
@@ -120,12 +222,12 @@ public static class Scheduler
 
     #region Daily
 
-    private static TimeSpan GetNextDailyDelay(JobConfig config, DateTime nowUtc)
+    private static TimeSpan GetNextDailyDelay(JobConfig config, DateTime nowUtc, ILogger? logger)
     {
-        if (!TimeSpan.TryParse(config.TimeOfDay, out var timeOfDay))
+        if (!TryParseTimeOfDay(config.TimeOfDay, config, logger, out var timeOfDay))
             return DefaultErrorDelay;
 
-        var tz = ResolveTimeZone(config);
+        var tz = ResolveTimeZone(config, logger);
 
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
 
@@ -142,12 +244,12 @@ public static class Scheduler
 
     #region Weekly
 
-    private static TimeSpan GetNextWeeklyDelay(JobConfig config, DateTime nowUtc)
+    private static TimeSpan GetNextWeeklyDelay(JobConfig config, DateTime nowUtc, ILogger? logger)
     {
-        if (!TimeSpan.TryParse(config.TimeOfDay, out var timeOfDay) || config.DayOfWeek is null)
+        if (!TryParseTimeOfDay(config.TimeOfDay, config, logger, out var timeOfDay) || config.DayOfWeek is null)
             return DefaultErrorDelay;
 
-        var tz = ResolveTimeZone(config);
+        var tz = ResolveTimeZone(config, logger);
 
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
 
@@ -174,12 +276,15 @@ public static class Scheduler
 
     #region Monthly
 
-    private static TimeSpan GetNextMonthlyDelay(JobConfig config, DateTime nowUtc)
+    private static TimeSpan GetNextMonthlyDelay(JobConfig config, DateTime nowUtc, ILogger? logger)
     {
-        if (!TimeSpan.TryParse(config.TimeOfDay, out var timeOfDay) || config.DayOfMonth is null)
+        if (
+            !TryParseTimeOfDay(config.TimeOfDay, config, logger, out var timeOfDay)
+            || config.DayOfMonth is null
+        )
             return DefaultErrorDelay;
 
-        var tz = ResolveTimeZone(config);
+        var tz = ResolveTimeZone(config, logger);
 
         var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
 

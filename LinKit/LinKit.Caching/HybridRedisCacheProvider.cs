@@ -35,6 +35,34 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
     private readonly ILogger _logger;
     private readonly SingleFlight<string> _flight = new(DefaultFlightMaxLifetime);
 
+    // Writes to the same key (Set/Remove/Publish) are serialized through a striped gate. A publish that already
+    // passed the invalidation check can otherwise overwrite a newer Set or resurrect a key after Remove.
+    private const int WriteGateCount = 64;
+    private readonly SemaphoreSlim[] _writeGates = CreateWriteGates();
+
+    // A flight captures the generation before it starts. Set/Remove/prefix increment it after mutating the cache;
+    // a flight that began before that mutation therefore cannot publish afterwards even if it registered after the
+    // invalidation step.
+    private readonly long[] _generations = new long[WriteGateCount];
+
+    private static SemaphoreSlim[] CreateWriteGates()
+    {
+        var gates = new SemaphoreSlim[WriteGateCount];
+        for (int index = 0; index < gates.Length; index++)
+            gates[index] = new SemaphoreSlim(1, 1);
+        return gates;
+    }
+
+    private int GateIndex(string key) =>
+        (int)((uint)StringComparer.Ordinal.GetHashCode(key) % (uint)WriteGateCount);
+
+    private SemaphoreSlim WriteGate(string key) => _writeGates[GateIndex(key)];
+
+    private long GenerationOf(string key) => Volatile.Read(ref _generations[GateIndex(key)]);
+
+    private void IncrementGeneration(string key) =>
+        Interlocked.Increment(ref _generations[GateIndex(key)]);
+
     /// <summary>Creates the provider and, when <see cref="LinKitRedisOptions.Enabled"/> is set, its Redis connection pool.</summary>
     /// <param name="options">Redis settings; defaults are used when omitted.</param>
     /// <param name="timeProvider">Clock used for expiry checks; defaults to <see cref="TimeProvider.System"/>.</param>
@@ -76,6 +104,12 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
         return found ? value : default;
     }
 
+    /// <inheritdoc/>
+    public ValueTask<(bool Found, T? Value)> TryGetAsync<T>(
+        string key,
+        CancellationToken cancellationToken = default
+    ) => TryGetFoundAsync<T>(key, cancellationToken);
+
     /// <summary>Hit/miss lookup that does not depend on default(T): 0, false, Guid.Empty and cached null are hits.</summary>
     private async ValueTask<(bool Found, T? Value)> TryGetFoundAsync<T>(
         string key,
@@ -85,7 +119,9 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
 
         // 1. Check L1 In-Memory (found-based, mirrors InMemoryCacheProvider semantics).
-        if (_l1.TryGetFound<T>(key, out T? l1Value))
+        var (l1Found, l1Value) = await _l1.TryGetAsync<T>(key, cancellationToken)
+            .ConfigureAwait(false);
+        if (l1Found)
         {
             return (true, l1Value);
         }
@@ -97,6 +133,10 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
             return (false, default);
         }
 
+        // Serialize the L2 read with Set/Remove/Publish for this key. Otherwise a read could fetch an old L2 value
+        // while a newer write is in progress and backfill it into L1 after the write completed.
+        SemaphoreSlim gate = WriteGate(key);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             byte[]? bytes = await _redis
@@ -136,7 +176,8 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
             T? value = DeserializeFromBytes<T>(bytes.AsSpan(payloadOffset));
             if (canBackfill)
             {
-                // L1 must never outlive L2: backfill with the REMAINING envelope TTL, not DefaultTtl.
+                // L1 must never outlive L2: backfill with the REMAINING envelope TTL, not DefaultTtl. The gate keeps
+                // this write ordered after any Set/Remove for the same key.
                 await _l1.SetAsync(key, value, backfillTtl, null, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -161,6 +202,10 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
             );
             return (false, default);
         }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <inheritdoc/>
@@ -178,8 +223,18 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        InvalidateFlight(key);
-        await SetCoreAsync(key, value, ttl, sliding, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = WriteGate(key);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            InvalidateFlight(key);
+            await SetCoreAsync(key, value, ttl, sliding, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            IncrementGeneration(key);
+            gate.Release();
+        }
     }
 
     private async ValueTask SetCoreAsync<T>(
@@ -247,11 +302,21 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
     /// <remarks>Removes the entry from both layers so a later read cannot resurrect it from L2.</remarks>
     public async ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
-        InvalidateFlight(key);
-        await _l1.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-        if (_redis is not null)
+        SemaphoreSlim gate = WriteGate(key);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            await _redis.DeleteKeyAsync(key, cancellationToken).ConfigureAwait(false);
+            InvalidateFlight(key);
+            await _l1.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+            if (_redis is not null)
+            {
+                await _redis.DeleteKeyAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            IncrementGeneration(key);
+            gate.Release();
         }
     }
 
@@ -266,15 +331,36 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
     )
     {
         ArgumentNullException.ThrowIfNull(keyPrefix);
-        var removed = await _l1.RemoveByPrefixAsync(keyPrefix, cancellationToken)
-            .ConfigureAwait(false);
-        if (_redis is not null)
+
+        // Prefix invalidation is rare, so taking every stripe gives it a consistent view: no publish can write
+        // between the flight invalidation and the L1/L2 deletion.
+        int acquired = 0;
+        try
         {
-            removed += await _redis
-                .DeleteByPrefixAsync(keyPrefix, cancellationToken: cancellationToken)
+            for (; acquired < _writeGates.Length; acquired++)
+                await _writeGates[acquired].WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            _flight.InvalidateWhere(key =>
+                keyPrefix.Length == 0 || key.StartsWith(keyPrefix, StringComparison.Ordinal)
+            );
+
+            var removed = await _l1.RemoveByPrefixAsync(keyPrefix, cancellationToken)
                 .ConfigureAwait(false);
+            if (_redis is not null)
+            {
+                removed += await _redis
+                    .DeleteByPrefixAsync(keyPrefix, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            return removed;
         }
-        return removed;
+        finally
+        {
+            for (int index = 0; index < _generations.Length; index++)
+                Interlocked.Increment(ref _generations[index]);
+            for (int index = acquired - 1; index >= 0; index--)
+                _writeGates[index].Release();
+        }
     }
 
     /// <inheritdoc/>
@@ -310,6 +396,7 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
                 return existing!;
             }
 
+            long generation = GenerationOf(cacheKey);
             var fromL2 = false;
             return await _flight
                 .RunAsync<T>(
@@ -340,22 +427,45 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
                 {
                     throw new ArgumentOutOfRangeException(nameof(ttl), "TTL must be positive.");
                 }
-                if (fromL2 || current.Invalidated)
+                if (fromL2)
                 {
                     return;
                 }
 
                 TimeSpan effectiveTtl = requestedTtl ?? _options.DefaultTtl;
 
-                // No blocking wait under a lock: the invalidation check is a snapshot, the write is awaited normally.
-                await _l1.SetAsync(cacheKey, created, effectiveTtl, null, CancellationToken.None)
-                    .ConfigureAwait(false);
-
-                // Best effort for L2: without a distributed lock a concurrent Set racing this write cannot be excluded.
-                if (!current.Invalidated && _redis is not null)
+                // The publish holds the same per-key gate as Set/Remove, so the invalidation check and the writes
+                // cannot be interleaved by a newer write or a deletion.
+                SemaphoreSlim gate = WriteGate(cacheKey);
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
                 {
-                    await TrySetRedisAsync(cacheKey, created, effectiveTtl, CancellationToken.None)
+                    if (current.Invalidated || GenerationOf(cacheKey) != generation)
+                        return;
+
+                    await _l1.SetAsync(
+                            cacheKey,
+                            created,
+                            effectiveTtl,
+                            null,
+                            CancellationToken.None
+                        )
                         .ConfigureAwait(false);
+
+                    if (!current.Invalidated && _redis is not null)
+                    {
+                        await TrySetRedisAsync(
+                                cacheKey,
+                                created,
+                                effectiveTtl,
+                                CancellationToken.None
+                            )
+                            .ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    gate.Release();
                 }
             }
         }

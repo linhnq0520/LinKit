@@ -1844,7 +1844,7 @@ public class DataGenerator : IIncrementalGenerator
                     $"                _pagedCountSql = \"SELECT COUNT(*) FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL;\";"
                 );
                 sb.AppendLine(
-                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM {tableAnsi} ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
+                    $"                _pagedItemsSql = \"SELECT {allColsAnsi} FROM {tableAnsi} WHERE \\\"{softCol}\\\" IS NULL ORDER BY \\\"{pkColName}\\\" ASC LIMIT @take OFFSET @skip;\";"
                 );
                 sb.AppendLine(
                     $"                _deleteSql = \"UPDATE {tableAnsi} SET \\\"{softCol}\\\" = CURRENT_TIMESTAMP WHERE \\\"{pkColName}\\\" = @id;\";"
@@ -2745,7 +2745,7 @@ public class DataGenerator : IIncrementalGenerator
                     sb.AppendLine("            cmd.Transaction = tx;");
                     string sqlToRun =
                         method.CustomSql ?? $"SELECT {allColsAnsi} FROM {tableAnsi}";
-                    sb.AppendLine($"            cmd.CommandText = @\"{sqlToRun}\";");
+                    sb.AppendLine($"            cmd.CommandText = @\"{sqlToRun.Replace("\"", "\"\"")}\";");
 
                     foreach (var p in method.Parameters)
                     {
@@ -3484,14 +3484,30 @@ public class DataGenerator : IIncrementalGenerator
                     bool isTenant =
                         !string.IsNullOrEmpty(entity.TenantColumn)
                         && (
-                            p.PropertyName == entity.TenantColumn
-                            || p.ColumnName == entity.TenantColumn
+                            string.Equals(
+                                p.PropertyName,
+                                entity.TenantColumn,
+                                StringComparison.OrdinalIgnoreCase
+                            )
+                            || string.Equals(
+                                p.ColumnName,
+                                entity.TenantColumn,
+                                StringComparison.OrdinalIgnoreCase
+                            )
                         );
                     bool isSoft =
                         !string.IsNullOrEmpty(entity.SoftDeleteColumn)
                         && (
-                            p.PropertyName == entity.SoftDeleteColumn
-                            || p.ColumnName == entity.SoftDeleteColumn
+                            string.Equals(
+                                p.PropertyName,
+                                entity.SoftDeleteColumn,
+                                StringComparison.OrdinalIgnoreCase
+                            )
+                            || string.Equals(
+                                p.ColumnName,
+                                entity.SoftDeleteColumn,
+                                StringComparison.OrdinalIgnoreCase
+                            )
                         );
                     sb.AppendLine(
                         $"            new(\"{p.ColumnName}\", global::System.Data.DbType.{dbType}, {(p.IsNullable ? "true" : "false")}, {(isPk ? "true" : "false")}, {(isGen ? "true" : "false")}, {(isCon ? "true" : "false")}, {(isTenant ? "true" : "false")}, {(isSoft ? "true" : "false")}, {p.MaxLength ?? 0}, {(p.Precision ?? 0)}, {(p.Scale ?? 0)}, {(p.IsJson ? "true" : "false")}),"
@@ -3534,8 +3550,13 @@ public class DataGenerator : IIncrementalGenerator
                 );
                 if (!string.IsNullOrEmpty(entity.TenantColumn))
                 {
+                    var tenantProperty = entity.Properties.FirstOrDefault(p =>
+                        string.Equals(p.PropertyName, entity.TenantColumn, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(p.ColumnName, entity.TenantColumn, StringComparison.OrdinalIgnoreCase)
+                    );
+                    string propertyName = tenantProperty?.PropertyName ?? entity.TenantColumn!;
                     sb.AppendLine(
-                        $"    public override void SetTenant({entity.FullName} entity, string value) => entity.{entity.TenantColumn} = value;"
+                        $"    public override void SetTenant({entity.FullName} entity, string value) => entity.{propertyName} = value;"
                     );
                 }
                 var versionProp = entity.Properties.FirstOrDefault(p => p.IsConcurrencyCheck);

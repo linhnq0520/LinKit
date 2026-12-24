@@ -17,8 +17,6 @@ namespace LinKit.Messaging.RabbitMQ;
 /// </remarks>
 public sealed class RabbitMqProducer : IBrokerProducer, IDisposable
 {
-    private static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(5);
-
     private readonly RabbitMqConnectionFactory _connectionFactory;
     private readonly ConcurrentBag<IModel> _channelPool = new();
     private readonly ExchangeDeclarationCache _declaredExchanges = new();
@@ -26,6 +24,7 @@ public sealed class RabbitMqProducer : IBrokerProducer, IDisposable
     private readonly int _maxPoolSize;
     private readonly string _defaultExchangeType;
     private readonly bool _publisherConfirms;
+    private readonly TimeSpan _confirmTimeout;
 
     /// <summary>Creates the producer.</summary>
     /// <param name="connectionFactory">Factory that supplies the shared AMQP connection.</param>
@@ -41,6 +40,10 @@ public sealed class RabbitMqProducer : IBrokerProducer, IDisposable
             ? options.Value.DefaultExchangeType
             : ExchangeType.Topic;
         _publisherConfirms = options?.Value.PublisherConfirms ?? true;
+        _confirmTimeout = options?.Value.PublisherConfirmTimeout is { } timeout
+            && timeout > TimeSpan.Zero
+                ? timeout
+                : TimeSpan.FromSeconds(5);
     }
 
     /// <summary>Serializes <paramref name="message"/> and publishes it to the exchange.</summary>
@@ -204,7 +207,7 @@ public sealed class RabbitMqProducer : IBrokerProducer, IDisposable
             if (confirmTcs is not null)
             {
                 await confirmTcs
-                    .Task.WaitAsync(ConfirmTimeout, cancellationToken)
+                    .Task.WaitAsync(_confirmTimeout, cancellationToken)
                     .ConfigureAwait(false);
             }
         }

@@ -169,6 +169,20 @@ public class CircuitBreakerState
             }
         }
     }
+
+    /// <summary>
+    /// Releases a HalfOpen probe that was admitted under <paramref name="generation"/> but never completed, for
+    /// example because the caller cancelled. The next operation may then start a fresh probe.
+    /// </summary>
+    /// <param name="generation">Generation captured by <see cref="CanExecute(int, out long)"/>.</param>
+    public void CancelProbe(long generation)
+    {
+        lock (_lock)
+        {
+            if (generation == _generation)
+                _halfOpenProbeInFlight = false;
+        }
+    }
 }
 
 /// <summary>

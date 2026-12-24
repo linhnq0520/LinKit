@@ -6,6 +6,7 @@ using LinKit.Sagas;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace LinKit.Messaging.Tests;
@@ -16,6 +17,41 @@ namespace LinKit.Messaging.Tests;
 /// </summary>
 public sealed class SagaHardeningTests
 {
+    [Fact]
+    public async Task SavedCallerMutationDoesNotLeakIntoStoredState()
+    {
+        var repository = new InMemorySagaRepository<TestSagaData>();
+        var correlationId = Guid.NewGuid();
+        var state = new TestSagaData
+        {
+            CorrelationId = correlationId,
+            CurrentState = "Started",
+        };
+
+        await repository.SaveAsync(state);
+        state.CurrentState = "MutatedAfterSave";
+
+        TestSagaData? loaded = await repository.FindByCorrelationIdAsync(correlationId);
+        Assert.NotNull(loaded);
+        Assert.Equal("Started", loaded!.CurrentState);
+    }
+
+    [Fact]
+    public async Task CustomDeepCloneKeepsMutableReferenceFieldsDetached()
+    {
+        var repository = new InMemorySagaRepository<DeepCloneSagaData>();
+        var correlationId = Guid.NewGuid();
+        var state = new DeepCloneSagaData { CorrelationId = correlationId };
+        state.Items.Add("saved");
+
+        await repository.SaveAsync(state);
+        state.Items.Add("mutated-after-save");
+
+        DeepCloneSagaData? loaded = await repository.FindByCorrelationIdAsync(correlationId);
+        Assert.NotNull(loaded);
+        Assert.Equal(["saved"], loaded!.Items);
+    }
+
     [Fact]
     public async Task ASaveAdvancesTheVersionAndRejectsTheStaleWriter()
     {
@@ -121,13 +157,14 @@ public sealed class SagaHardeningTests
     [Fact]
     public async Task GetStuckAsyncReturnsOnlySagasThatStoppedAdvancing()
     {
-        var repository = new InMemorySagaRepository<TestSagaData>();
+        var time = new FakeTimeProvider();
+        var repository = new InMemorySagaRepository<TestSagaData>(time);
         var stuckId = Guid.NewGuid();
         var freshId = Guid.NewGuid();
 
         var stuck = new TestSagaData { CorrelationId = stuckId, CurrentState = "AwaitingPayment" };
         await repository.SaveAsync(stuck);
-        stuck.UpdatedAtUtc = DateTime.UtcNow - TimeSpan.FromMinutes(10);
+        time.Advance(TimeSpan.FromMinutes(10));
 
         await repository.SaveAsync(new TestSagaData { CorrelationId = freshId });
 

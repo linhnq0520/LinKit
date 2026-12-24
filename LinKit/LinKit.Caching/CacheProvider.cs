@@ -118,14 +118,18 @@ public class InMemoryCacheProvider : ICacheProvider
         public object? Value { get; set; }
         public DateTime? AbsoluteExpirationUtc { get; set; }
         public TimeSpan? SlidingExpiration { get; set; }
-        public DateTime LastAccessedUtc { get; set; }
+        public long LastAccessTicks;
 
         public bool IsExpired(DateTime now)
         {
             if (AbsoluteExpirationUtc.HasValue && now >= AbsoluteExpirationUtc.Value)
                 return true;
-            if (SlidingExpiration.HasValue && now - LastAccessedUtc >= SlidingExpiration.Value)
-                return true;
+            if (SlidingExpiration.HasValue)
+            {
+                long lastAccess = Volatile.Read(ref LastAccessTicks);
+                if (now.Ticks - lastAccess >= SlidingExpiration.Value.Ticks)
+                    return true;
+            }
             return false;
         }
     }
@@ -206,14 +210,14 @@ public class InMemoryCacheProvider : ICacheProvider
 
         if (entry.Value is T typed)
         {
-            entry.LastAccessedUtc = now;
+            Volatile.Write(ref entry.LastAccessTicks, now.Ticks);
             value = typed;
             return true;
         }
         // A cached null is a hit for reference/nullable types (null values ARE cached; use RemoveAsync to evict).
         if (entry.Value is null && default(T) is null)
         {
-            entry.LastAccessedUtc = now;
+            Volatile.Write(ref entry.LastAccessTicks, now.Ticks);
             return true;
         }
         return false;
@@ -261,7 +265,7 @@ public class InMemoryCacheProvider : ICacheProvider
             Value = value,
             AbsoluteExpirationUtc = ttl.HasValue ? now.Add(ttl.Value) : null,
             SlidingExpiration = sliding,
-            LastAccessedUtc = now,
+            LastAccessTicks = now.Ticks,
         };
     }
 
@@ -292,24 +296,24 @@ public class InMemoryCacheProvider : ICacheProvider
         if (_cache.Count < _maxCapacity)
             return;
 
-        var sample = new List<KeyValuePair<string, CacheEntry>>(sampleSize);
+        var sample = new List<(long Ticks, KeyValuePair<string, CacheEntry> Pair)>(sampleSize);
         foreach (var kvp in _cache)
         {
             if (sample.Count >= sampleSize)
                 break;
-            sample.Add(kvp);
+            // Snapshot the ticks before sorting: a concurrent read may keep moving LastAccessTicks, and a live
+            // comparer can make IntroSort throw "IComparer.Compare() method returns inconsistent results".
+            sample.Add((Volatile.Read(ref kvp.Value.LastAccessTicks), kvp));
         }
 
-        sample.Sort(static (left, right) =>
-            left.Value.LastAccessedUtc.CompareTo(right.Value.LastAccessedUtc)
-        );
+        sample.Sort(static (left, right) => left.Ticks.CompareTo(right.Ticks));
 
         int removed = 0;
-        foreach (var kvp in sample)
+        foreach (var entry in sample)
         {
             if (removed >= toRemove)
                 break;
-            if (collection.Remove(kvp))
+            if (collection.Remove(entry.Pair))
                 removed++;
         }
     }

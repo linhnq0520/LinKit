@@ -63,6 +63,11 @@ public class SagaData : ISagaData, ICloneable
     /// Returns a shallow copy with an independent compensation ledger. The in-memory repository uses it to hand every
     /// caller a detached state object; the copy is reflection-free, so it stays Native AOT safe.
     /// </summary>
+    /// <remarks>
+    /// <see cref="object.MemberwiseClone"/> is intentionally shallow. A derived state with mutable reference fields
+    /// (for example <c>List&lt;T&gt;</c> or <c>Dictionary&lt;TKey,TValue&gt;</c>) must implement <see cref="ICloneable"/>
+    /// explicitly on the derived type and copy those fields; otherwise the in-memory repository can still share them.
+    /// </remarks>
     /// <returns>A copy of this state instance.</returns>
     public object Clone()
     {
@@ -273,6 +278,12 @@ public class InMemorySagaRepository<TData> : ISagaRepository<TData>
     where TData : class, ISagaData
 {
     private readonly ConcurrentDictionary<Guid, Entry> _store = new();
+    private readonly TimeProvider _time;
+
+    /// <summary>Creates an in-memory repository using the system clock unless a provider is supplied.</summary>
+    /// <param name="timeProvider">Clock used for <see cref="ISagaData.UpdatedAtUtc"/> and stuck detection.</param>
+    public InMemorySagaRepository(TimeProvider? timeProvider = null) =>
+        _time = timeProvider ?? TimeProvider.System;
 
     private sealed class Entry(TData data)
     {
@@ -353,8 +364,10 @@ public class InMemorySagaRepository<TData> : ISagaRepository<TData>
 
                 entry.Version = data.Version + 1;
                 data.Version = entry.Version;
-                data.UpdatedAtUtc = DateTime.UtcNow;
-                entry.Data = data;
+                data.UpdatedAtUtc = _time.GetUtcNow().UtcDateTime;
+                // Keep a detached copy: the caller may keep mutating its instance after SaveAsync, and handing the
+                // same reference to a later then a live reader would bypass optimistic concurrency.
+                entry.Data = Clone(data);
             }
         }
         catch (SagaConcurrencyException concurrencyError)
@@ -376,7 +389,7 @@ public class InMemorySagaRepository<TData> : ISagaRepository<TData>
         ArgumentOutOfRangeException.ThrowIfLessThan(olderThan, TimeSpan.Zero, nameof(olderThan));
         cancellationToken.ThrowIfCancellationRequested();
 
-        var cutoff = DateTime.UtcNow - olderThan;
+        var cutoff = _time.GetUtcNow().UtcDateTime - olderThan;
         // Detached copies as well: the monitor must not hand live state to code that could mutate it.
         IReadOnlyList<TData> stuck = _store
             .Values.Where(entry => entry.Data.UpdatedAtUtc <= cutoff)

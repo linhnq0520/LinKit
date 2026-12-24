@@ -76,6 +76,25 @@ public sealed class TenancyScopeTests
         var accessor = new TenantAccessor();
 
         Assert.Throws<ArgumentException>(() => accessor.BeginScope(" "));
+        Assert.Throws<ArgumentException>(() => accessor.BeginScope("tenant/with/slash"));
+    }
+
+    [Fact]
+    public void ConsumingAMessageWithoutTenantClearsTheAmbientTenant()
+    {
+        var accessor = new TenantAccessor();
+        var interceptor = new TenantConsumeInterceptor(accessor);
+        var services = new ServiceCollection().BuildServiceProvider();
+
+        using (accessor.BeginScope("tenant-a"))
+        {
+            using (interceptor.Enter(services, new Dictionary<string, object>()))
+            {
+                Assert.False(accessor.TryGet(out _));
+            }
+
+            Assert.Equal("tenant-a", accessor.Require().TenantId);
+        }
     }
 
     [Fact]

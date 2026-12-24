@@ -13,6 +13,19 @@ public class TestSagaData : SagaData
     public List<string> CompensatedLog { get; set; } = [];
 }
 
+/// <summary>Custom state that copies its mutable list explicitly, as required for nested reference fields.</summary>
+public sealed class DeepCloneSagaData : SagaData, ICloneable
+{
+    public List<string> Items { get; set; } = [];
+
+    object ICloneable.Clone()
+    {
+        var copy = (DeepCloneSagaData)base.Clone();
+        copy.Items = [.. Items];
+        return copy;
+    }
+}
+
 public class SuccessfulStep(string name) : ISagaStep<TestSagaData, string>
 {
     public string Name => name;

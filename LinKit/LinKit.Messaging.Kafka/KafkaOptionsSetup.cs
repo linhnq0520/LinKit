@@ -65,6 +65,39 @@ internal sealed class KafkaOptionsSetup : IConfigureOptions<KafkaOptions>
         }
 
         if (
+            ConfigurationValueBinding.TryReadInt32(
+                _section,
+                nameof(KafkaOptions.MaxPollIntervalMs),
+                out var maxPollIntervalMs
+            )
+        )
+        {
+            options.MaxPollIntervalMs = maxPollIntervalMs;
+        }
+
+        if (
+            ConfigurationValueBinding.TryReadInt32(
+                _section,
+                nameof(KafkaOptions.SessionTimeoutMs),
+                out var sessionTimeoutMs
+            )
+        )
+        {
+            options.SessionTimeoutMs = sessionTimeoutMs;
+        }
+
+        if (
+            ConfigurationValueBinding.TryReadTimeSpan(
+                _section,
+                nameof(KafkaOptions.ProcessingRetryDelay),
+                out var processingRetryDelay
+            )
+        )
+        {
+            options.ProcessingRetryDelay = processingRetryDelay;
+        }
+
+        if (
             ConfigurationValueBinding.TryReadEnum<CompressionType>(
                 _section,
                 nameof(KafkaOptions.CompressionType),
@@ -107,6 +140,9 @@ internal static class ConfigurationValueBinding
 
     public static bool TryReadBoolean(IConfigurationSection section, string key, out bool value) =>
         bool.TryParse(section[key], out value);
+
+    public static bool TryReadTimeSpan(IConfigurationSection section, string key, out TimeSpan value) =>
+        TimeSpan.TryParse(section[key], CultureInfo.InvariantCulture, out value);
 
     public static bool TryReadEnum<TEnum>(
         IConfigurationSection section,

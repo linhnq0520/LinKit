@@ -506,12 +506,13 @@ public sealed class RabbitMqConnection : IBrokerConnection
             _deadLetterExchange is not null
         );
 
-        if (action == RabbitMqFailureAction.Retry)
+        if (action is RabbitMqFailureAction.Retry or RabbitMqFailureAction.DeadLetter)
         {
             try
             {
-                // Backoff before the retry: republishing immediately burns every attempt within milliseconds and gives
-                // a briefly unavailable dependency no recovery window.
+                // Backoff before retry AND before dead-lettering. If the DLX has no bound queue, mandatory publish
+                // returns the message and BasicNack(requeue:true) redelivers it; without a delay that becomes a
+                // thousands-of-messages-per-second tight loop.
                 await Task.Delay(RetryBackoff(attemptCount), stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)

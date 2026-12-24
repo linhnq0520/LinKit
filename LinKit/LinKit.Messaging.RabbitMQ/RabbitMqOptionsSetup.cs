@@ -78,6 +78,50 @@ internal sealed class RabbitMqOptionsSetup : IConfigureOptions<RabbitMqOptions>
         }
 
         if (
+            ConfigurationValueBinding.TryReadUInt16(
+                _section,
+                nameof(RabbitMqOptions.DispatchConcurrency),
+                out var dispatchConcurrency
+            )
+        )
+        {
+            options.DispatchConcurrency = dispatchConcurrency;
+        }
+
+        if (
+            ConfigurationValueBinding.TryReadTimeSpan(
+                _section,
+                nameof(RabbitMqOptions.RequestedHeartbeat),
+                out var heartbeat
+            )
+        )
+        {
+            options.RequestedHeartbeat = heartbeat;
+        }
+
+        if (
+            ConfigurationValueBinding.TryReadBoolean(
+                _section,
+                nameof(RabbitMqOptions.UseTls),
+                out var useTls
+            )
+        )
+        {
+            options.UseTls = useTls;
+        }
+
+        if (
+            ConfigurationValueBinding.TryReadTimeSpan(
+                _section,
+                nameof(RabbitMqOptions.PublisherConfirmTimeout),
+                out var confirmTimeout
+            )
+        )
+        {
+            options.PublisherConfirmTimeout = confirmTimeout;
+        }
+
+        if (
             ConfigurationValueBinding.TryReadBoolean(
                 _section,
                 nameof(RabbitMqOptions.RequeueOnFailure),
@@ -117,4 +161,7 @@ internal static class ConfigurationValueBinding
 
     public static bool TryReadBoolean(IConfigurationSection section, string key, out bool value) =>
         bool.TryParse(section[key], out value);
+
+    public static bool TryReadTimeSpan(IConfigurationSection section, string key, out TimeSpan value) =>
+        TimeSpan.TryParse(section[key], CultureInfo.InvariantCulture, out value);
 }

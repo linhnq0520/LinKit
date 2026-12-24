@@ -126,7 +126,7 @@ public class OutboxPublisherService : BackgroundService
 
             try
             {
-                using var scope = _serviceProvider.CreateScope();
+                await using var scope = _serviceProvider.CreateAsyncScope();
                 var outboxStore = scope.ServiceProvider.GetService<IOutboxStore>();
                 var producer = scope.ServiceProvider.GetService<IBrokerProducer>();
 

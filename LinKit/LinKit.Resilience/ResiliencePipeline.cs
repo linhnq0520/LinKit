@@ -117,56 +117,67 @@ public static class ResiliencePipeline
                 ? CircuitBreakerRegistry.GetOrCreate(key, time)
                 : null;
 
-        for (int attempt = 0; ; attempt++)
+        long generation = 0;
+        // Admission is checked once per operation, not once per retry. In HalfOpen only one probe may run;
+        // re-checking inside the retry loop would reject the retry as a second probe and leave the probe flag set.
+        if (
+            breaker != null
+            && !breaker.CanExecute(options.BreakerDurationSeconds, out generation)
+        )
+            throw new CircuitBreakerOpenException($"Circuit '{key}' is open.");
+
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            long generation = 0;
-            if (
-                breaker != null
-                && !breaker.CanExecute(options.BreakerDurationSeconds, out generation)
-            )
-                throw new CircuitBreakerOpenException($"Circuit '{key}' is open.");
-
-            try
+            for (int attempt = 0; ; attempt++)
             {
-                var result = await RunWithTimeoutAsync(
-                        action,
-                        options.Timeout,
-                        time,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                breaker?.OnSuccess(generation);
-                return result;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                bool retryable =
-                    ex is not CircuitBreakerOpenException
-                    && (options.ShouldRetry?.Invoke(ex) ?? ex is not OperationCanceledException);
+                cancellationToken.ThrowIfCancellationRequested();
 
-                if (!retryable || attempt >= options.MaxRetries)
+                try
                 {
-                    // Count one failure per operation, not per attempt: counting every attempt would open the
-                    // breaker mid-retry and replace the real exception with CircuitBreakerOpenException.
-                    breaker?.OnFailure(options.BreakerFailureThreshold, generation);
+                    var result = await RunWithTimeoutAsync(
+                            action,
+                            options.Timeout,
+                            time,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    breaker?.OnSuccess(generation);
+                    return result;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
                     throw;
                 }
+                catch (Exception ex)
+                {
+                    bool retryable =
+                        ex is not CircuitBreakerOpenException
+                        && (options.ShouldRetry?.Invoke(ex) ?? ex is not OperationCanceledException);
 
-                TimeSpan delay =
-                    options.RetryAfter?.Invoke(ex) is { } serverDelay
-                        ? TimeSpan.FromMilliseconds(
-                            Math.Min(serverDelay.TotalMilliseconds, options.MaxRetryDelay.TotalMilliseconds)
-                        )
-                        : ComputeDelay(options, attempt);
+                    if (!retryable || attempt >= options.MaxRetries)
+                    {
+                        // Count one failure per operation, not per attempt: counting every attempt would open the
+                        // breaker mid-retry and replace the real exception with CircuitBreakerOpenException.
+                        breaker?.OnFailure(options.BreakerFailureThreshold, generation);
+                        throw;
+                    }
 
-                await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
+                    TimeSpan delay =
+                        options.RetryAfter?.Invoke(ex) is { } serverDelay
+                            ? TimeSpan.FromMilliseconds(
+                                Math.Min(serverDelay.TotalMilliseconds, options.MaxRetryDelay.TotalMilliseconds)
+                            )
+                            : ComputeDelay(options, attempt);
+
+                    await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
+                }
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A cancelled probe must not keep HalfOpen wedged for the full breaker duration.
+            breaker?.CancelProbe(generation);
+            throw;
         }
     }
 
@@ -210,7 +221,17 @@ public static class ResiliencePipeline
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var timer = time.CreateTimer(
-            static s => ((CancellationTokenSource)s!).Cancel(),
+            static s =>
+            {
+                try
+                {
+                    ((CancellationTokenSource)s!).Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The operation completed and disposed the source while the timer callback was queued.
+                }
+            },
             cts,
             timeout.Value,
             System.Threading.Timeout.InfiniteTimeSpan

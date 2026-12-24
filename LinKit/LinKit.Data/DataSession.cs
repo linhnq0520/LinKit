@@ -63,9 +63,10 @@ public sealed class DataSession(
         DbConnection connection,
         DbTransaction? transaction,
         SqlDialect dialect,
-        string? tenantId
+        string? tenantId,
+        Func<DbCommand, ValueTask>? configureCommand = null
     )
-        : this(() => connection, dialect, tenantId)
+        : this(() => connection, dialect, tenantId, configureCommand)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(dialect);

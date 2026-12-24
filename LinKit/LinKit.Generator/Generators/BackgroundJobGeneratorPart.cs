@@ -230,8 +230,22 @@ namespace {generatedNamespace}
 
             builder.Services.AddBackgroundJobManager();
 
-            // The mediator type is always generated, so a job-only project compiles. CQRS handlers/behaviors are
-            // registered by the generated AddLinKitCqrs(), which the application calls from its composition root.
+            // A job-only app may never call AddLinKitCqrs() explicitly. Register handlers/behaviors here once,
+            // without duplicating them when the normal CQRS extension already ran.
+            if (
+                !global::System.Linq.Enumerable.Any(
+                    builder.Services,
+                    static descriptor =>
+                        descriptor.ServiceType == typeof(global::LinKit.Core.Cqrs.IMediator)
+                        && !descriptor.IsKeyedService
+                )
+            )
+            {{
+                builder.Services.AddLinKitCqrs();
+            }}
+
+            // The mediator type is always generated, so a job-only project compiles. The keyed mediator dispatches
+            // jobs through the same generated implementation.
             builder.Services.AddKeyedScoped<LinKit.Core.Cqrs.IMediator, global::{generatedNamespace}.Mediator>(""{assemblyName}"");
 
             return builder;

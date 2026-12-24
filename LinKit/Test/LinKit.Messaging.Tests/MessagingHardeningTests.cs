@@ -1,5 +1,6 @@
 using LinKit.Messaging.Kafka;
 using LinKit.Messaging.RabbitMQ;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -10,6 +11,53 @@ namespace LinKit.Messaging.Tests;
 /// </summary>
 public sealed class MessagingHardeningTests
 {
+    [Fact]
+    public void RabbitMqOptionsSetupBindsTlsConcurrencyHeartbeatAndConfirmTimeout()
+    {
+        IConfigurationSection section = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["RabbitMQ:UseTls"] = "true",
+                    ["RabbitMQ:DispatchConcurrency"] = "7",
+                    ["RabbitMQ:RequestedHeartbeat"] = "00:00:45",
+                    ["RabbitMQ:PublisherConfirmTimeout"] = "00:00:09",
+                }
+            )
+            .Build()
+            .GetSection("RabbitMQ");
+
+        var options = new RabbitMqOptions();
+        new RabbitMqOptionsSetup(section).Configure(options);
+
+        Assert.True(options.UseTls);
+        Assert.Equal((ushort)7, options.DispatchConcurrency);
+        Assert.Equal(TimeSpan.FromSeconds(45), options.RequestedHeartbeat);
+        Assert.Equal(TimeSpan.FromSeconds(9), options.PublisherConfirmTimeout);
+    }
+
+    [Fact]
+    public void KafkaOptionsSetupBindsPollSessionAndRetryDelay()
+    {
+        IConfigurationSection section = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["Kafka:MaxPollIntervalMs"] = "120000",
+                    ["Kafka:SessionTimeoutMs"] = "15000",
+                    ["Kafka:ProcessingRetryDelay"] = "00:00:03",
+                }
+            )
+            .Build()
+            .GetSection("Kafka");
+
+        var options = new KafkaOptions();
+        new KafkaOptionsSetup(section).Configure(options);
+
+        Assert.Equal(120_000, options.MaxPollIntervalMs);
+        Assert.Equal(15_000, options.SessionTimeoutMs);
+        Assert.Equal(TimeSpan.FromSeconds(3), options.ProcessingRetryDelay);
+    }
     [Fact]
     public async Task Kafka_CommitFailureAfterSuccessfulHandlerDoesNotSeekOrDeadLetter()
     {

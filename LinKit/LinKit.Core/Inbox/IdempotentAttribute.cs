@@ -3,10 +3,12 @@ using System;
 namespace LinKit.Core.Inbox;
 
 /// <summary>
-/// Marks a message consumer or CQRS command handler as idempotent, so a redelivered message is processed only once. The
-/// generated consumer records the message identity together with the expiration window and skips duplicates that are still
-/// inside it.
+/// Marks a message consumer or CQRS command handler as idempotent. This API is not connected to a generator or runtime
+/// inbox implementation; use <c>IInboxStore.TryMarkProcessedAsync</c> explicitly in the consumer instead.
 /// </summary>
+[Obsolete(
+    "IdempotentAttribute is metadata only; it does not invoke an inbox store. Call IInboxStore.TryMarkProcessedAsync from the consumer."
+)]
 [AttributeUsage(
     AttributeTargets.Class | AttributeTargets.Method,
     Inherited = false,

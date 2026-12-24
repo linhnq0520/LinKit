@@ -983,6 +983,28 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine("            };");
         sb.AppendLine("        }");
         sb.AppendLine();
+        sb.AppendLine("        // Keep the static payload type for System.Text.Json source generation and Native AOT. The generic");
+        sb.AppendLine("        // overload above receives Result<T> as T, so its GetRawValue() would box to object and Ok<object>");
+        sb.AppendLine("        // would look for JsonTypeInfo<object> under Native AOT.");
+        sb.AppendLine("        private static IResult ToResult<T>(global::LinKit.Core.Results.Result<T> result, int statusCode = 200)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (!result.IsSuccess)");
+        sb.AppendLine("                return ToResult((global::LinKit.Core.Results.Result)result, statusCode);");
+        sb.AppendLine();
+        sb.AppendLine("            T value = result.Value;");
+        sb.AppendLine("            if (value is null)");
+        sb.AppendLine("                return statusCode switch { 204 => Microsoft.AspNetCore.Http.Results.NoContent(), 201 => Microsoft.AspNetCore.Http.Results.StatusCode(201), 202 => Microsoft.AspNetCore.Http.Results.Accepted(), _ => Microsoft.AspNetCore.Http.Results.StatusCode(statusCode) };");
+        sb.AppendLine();
+        sb.AppendLine("            return statusCode switch");
+        sb.AppendLine("            {");
+        sb.AppendLine("                200 => Microsoft.AspNetCore.Http.TypedResults.Ok(value),");
+        sb.AppendLine("                201 => Microsoft.AspNetCore.Http.TypedResults.Created(string.Empty, value),");
+        sb.AppendLine("                202 => Microsoft.AspNetCore.Http.TypedResults.Accepted(string.Empty, value),");
+        sb.AppendLine("                204 => Microsoft.AspNetCore.Http.Results.NoContent(),");
+        sb.AppendLine("                _ => Microsoft.AspNetCore.Http.Results.Json(value, statusCode: statusCode)");
+        sb.AppendLine("            };");
+        sb.AppendLine("        }");
+        sb.AppendLine();
         sb.AppendLine("        private sealed class DeferredEndpointResult(Func<HttpContext, Task> execute) : IResult");
         sb.AppendLine("        {");
         sb.AppendLine("            public Task ExecuteAsync(HttpContext context) => execute(context);");
@@ -1064,6 +1086,21 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine("}");
 
         return sb.ToString();
+    }
+
+    /// <summary>Unwraps <c>Result&lt;TPayload&gt;</c> for OpenAPI, which documents the response body, not the wrapper.</summary>
+    private static string OpenApiPayloadType(string responseType)
+    {
+        const string globalPrefix = "global::LinKit.Core.Results.Result<";
+        const string shortPrefix = "LinKit.Core.Results.Result<";
+        string? prefix = responseType.StartsWith(globalPrefix, StringComparison.Ordinal)
+            ? globalPrefix
+            : responseType.StartsWith(shortPrefix, StringComparison.Ordinal)
+                ? shortPrefix
+                : null;
+        return prefix is not null && responseType.EndsWith(">", StringComparison.Ordinal)
+            ? responseType.Substring(prefix.Length, responseType.Length - prefix.Length - 1)
+            : responseType;
     }
 
     /// <summary>
@@ -1348,7 +1385,9 @@ internal static class EndpointsGeneratorPart
             sb.AppendLine("            .ExcludeFromDescription()");
         }
 
-        string producesType = endpoint.CustomResponseType ?? endpoint.ResponseType;
+        string producesType = OpenApiPayloadType(
+            endpoint.CustomResponseType ?? endpoint.ResponseType
+        );
 
         if (endpoint.IsCommandWithoutResult)
         {

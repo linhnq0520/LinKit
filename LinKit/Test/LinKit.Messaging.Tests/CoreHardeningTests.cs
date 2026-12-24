@@ -243,7 +243,7 @@ public sealed class CoreHardeningTests
             new Dictionary<string, object>()
         );
 
-        Assert.Null(scope);
+        Assert.NotNull(scope);
         Assert.Null(accessor.Current);
         Assert.Throws<InvalidOperationException>(() => accessor.Require());
     }

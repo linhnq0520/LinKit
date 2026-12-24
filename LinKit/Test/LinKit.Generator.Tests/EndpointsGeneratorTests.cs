@@ -195,6 +195,50 @@ public sealed class EndpointsGeneratorTests
         GeneratorHost.AssertCompiles(output);
     }
 
+    [Fact]
+    public void ResultEndpointsKeepThePayloadTypeForAotAndOpenApi()
+    {
+        const string source = """
+            using System;
+            using System.Threading.Tasks;
+            using LinKit.Core.Cqrs;
+            using LinKit.Core.Endpoints;
+            using LinKit.Core.Results;
+
+            [HttpGet("things/{id:guid}")]
+            public sealed record GetThing(Guid Id) : IQuery<Result<int>>;
+
+            [CqrsHandler]
+            public sealed class GetThingHandler : IQueryHandler<GetThing, Result<int>>
+            {
+                public Task<Result<int>> HandleAsync(
+                    GetThing request,
+                    System.Threading.CancellationToken cancellationToken = default) =>
+                    Task.FromResult(Result<int>.Success(1));
+            }
+            """;
+
+        var compilation = GeneratorHost.Compile(source);
+        var (run, output, _) = GeneratorHost.Run(
+            new linkitgen::LinKit.Generator.Generators.RootGenerator(),
+            compilation
+        );
+
+        Assert.Null(run.Exception);
+        string text = GeneratorHost.AllGeneratedText(run);
+
+        Assert.Contains(
+            "ToResult<T>(global::LinKit.Core.Results.Result<T> result",
+            text
+        );
+        Assert.Contains(".Produces<int>(200)", text);
+        Assert.DoesNotContain(
+            ".Produces<global::LinKit.Core.Results.Result<int>>",
+            text
+        );
+        GeneratorHost.AssertCompiles(output);
+    }
+
     private static int Count(string text, string value)
     {
         int count = 0;

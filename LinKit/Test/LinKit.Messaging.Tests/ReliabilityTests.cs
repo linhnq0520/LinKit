@@ -385,6 +385,53 @@ public sealed class ReliabilityTests
     }
 
     [Fact]
+    public async Task HalfOpenProbeCanRetryWithoutRejectingItsOwnRetry()
+    {
+        var time = new FakeTimeProvider();
+        var options = new ResilienceOptions
+        {
+            BreakerFailureThreshold = 1,
+            BreakerDurationSeconds = 10,
+            MaxRetries = 1,
+            RetryDelay = TimeSpan.Zero,
+            MaxRetryDelay = TimeSpan.Zero,
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ResiliencePipeline.ExecuteAsync(
+                "cb-half-open-retry",
+                _ => throw new InvalidOperationException("first"),
+                options,
+                default,
+                time
+            )
+        );
+
+        time.Advance(TimeSpan.FromSeconds(11));
+
+        int calls = 0;
+        int value = await ResiliencePipeline.ExecuteAsync(
+            "cb-half-open-retry",
+            _ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                    throw new InvalidOperationException("transient probe failure");
+                return Task.FromResult(7);
+            },
+            options,
+            default,
+            time
+        );
+
+        Assert.Equal(7, value);
+        Assert.Equal(2, calls);
+        Assert.Equal(
+            CircuitState.Closed,
+            CircuitBreakerRegistry.GetOrCreate("cb-half-open-retry").State
+        );
+    }
+
+    [Fact]
     public async Task CircuitBreakerOpensThenHalfOpensWithFakeTime()
     {
         var time = new FakeTimeProvider();

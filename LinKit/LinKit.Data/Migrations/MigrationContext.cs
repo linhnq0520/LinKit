@@ -201,12 +201,15 @@ public sealed class MigrationContext : IMigrationContext
             );
 
         // The session borrows the migration connection/transaction and never opens or disposes them, so a code-first
-        // seed joins the migration transaction instead of silently writing on a second connection.
+        // seed joins the migration transaction instead of silently writing on a second connection. Carry the host's
+        // command configurator so Oracle binds by name exactly like the application session.
+        LinKitDataOptions? dataOptions = Services.GetService<LinKitDataOptions>();
         var session = new DataSession(
             Connection,
             Transaction,
             new SqlDialect(ToDatabaseKind(Dialect)),
-            effectiveTenant
+            effectiveTenant,
+            dataOptions?.CommandConfigurator
         );
         var repository = new Repository<TEntity, TId>(session, map);
         _repositories[(typeof(TEntity), effectiveTenant)] = repository;

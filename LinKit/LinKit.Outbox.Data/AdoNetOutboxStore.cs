@@ -379,9 +379,13 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
             .ConfigureAwait(false);
         await using var command = session.Connection.CreateCommand();
         command.Transaction = session.Transaction;
-        command.CommandText =
-            $"SELECT {SelectColumns()} FROM {Table} WHERE {Q("Status")} = {(int)OutboxMessageStatus.DeadLettered} "
-            + $"ORDER BY {Q("CreatedAtUtc")} ASC {LimitClause(batchSize)}";
+        string select =
+            _dialect == DatabaseDialect.SqlServer
+                ? $"SELECT TOP ({batchSize}) {SelectColumns()} FROM {Table} WHERE {Q("Status")} = {(int)OutboxMessageStatus.DeadLettered} "
+                    + $"ORDER BY {Q("CreatedAtUtc")} ASC"
+                : $"SELECT {SelectColumns()} FROM {Table} WHERE {Q("Status")} = {(int)OutboxMessageStatus.DeadLettered} "
+                    + $"ORDER BY {Q("CreatedAtUtc")} ASC {LimitClause(batchSize)}";
+        command.CommandText = select;
         var messages = new List<IOutboxMessage>();
         await using var reader = await command
             .ExecuteReaderAsync(cancellationToken)
@@ -700,17 +704,19 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         // Fencing: a publisher whose lease was reclaimed must not overwrite the new owner's state.
         string where = $"WHERE {Q("Id")} = {P("id")}";
         if (lockOwner is not null)
-        {
             where += $" AND {Q("LockOwner")} = {P("lockOwner")}";
-            Add(command, "lockOwner", lockOwner, DbType.String);
-        }
 
         if (processed)
         {
             command.CommandText =
                 $"UPDATE {Table} SET {Q("ProcessedAtUtc")} = {P("processedAtUtc")}, {Q("LastError")} = NULL, {Q("LockedUntilUtc")} = NULL, {Q("LockOwner")} = NULL, "
                 + $"{Q("Status")} = {(int)OutboxMessageStatus.Processed} {where}";
+            // Parameters are added in the exact textual order. ODP.NET binds by position by default, and a mismatch
+            // here binds the UUID string into the DateTime column (ORA-01858).
             Add(command, "processedAtUtc", _time.GetUtcNow().UtcDateTime, DbType.DateTime);
+            Add(command, "id", messageId.ToString("D"));
+            if (lockOwner is not null)
+                Add(command, "lockOwner", lockOwner, DbType.String);
         }
         else
         {
@@ -730,8 +736,10 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                 DbType.DateTime
             );
             Add(command, "maxRetries", _options.MaxRetries);
+            Add(command, "id", messageId.ToString("D"));
+            if (lockOwner is not null)
+                Add(command, "lockOwner", lockOwner, DbType.String);
         }
-        Add(command, "id", messageId.ToString("D"));
         var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         if (affected == 1)
             return;
@@ -761,6 +769,10 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                 $"DELETE TOP ({batchSize}) FROM {Table} WHERE {predicate}",
             DatabaseDialect.Oracle =>
                 $"DELETE FROM {Table} WHERE {predicate} AND ROWNUM <= {batchSize}",
+            DatabaseDialect.MySql =>
+                // MySQL rejects LIMIT inside an IN subquery (error 1235) and selecting from the table being deleted
+                // (error 1093). DELETE ... LIMIT is supported and keeps the purge bounded.
+                $"DELETE FROM {Table} WHERE {predicate} LIMIT {batchSize}",
             _ =>
                 $"DELETE FROM {Table} WHERE {Q("Id")} IN (SELECT {Q("Id")} FROM {Table} WHERE {predicate} LIMIT {batchSize})",
         };

@@ -83,6 +83,21 @@ public interface ITenantAccessor
 
     /// <summary>Establishes <paramref name="context"/> as the ambient tenant until the scope is disposed.</summary>
     ITenantScope BeginScope(ITenantContext context);
+
+    /// <summary>
+    /// Temporarily clears the ambient tenant until the returned scope is disposed. Consumers use this for a message
+    /// that carries no tenant, so it cannot inherit the tenant of the previous message on the same loop.
+    /// </summary>
+    /// <returns>A scope that restores the previous tenant when disposed.</returns>
+    IDisposable ClearScope() => NoopTenantScope.Instance;
+}
+
+/// <summary>No-op scope used by <see cref="ITenantAccessor.ClearScope"/> defaults.</summary>
+internal sealed class NoopTenantScope : IDisposable
+{
+    public static readonly NoopTenantScope Instance = new();
+
+    public void Dispose() { }
 }
 
 /// <summary>
@@ -120,10 +135,15 @@ public sealed class TenantAccessor : ITenantAccessor
         );
 
     /// <inheritdoc />
-    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is <see langword="null"/>, empty or whitespace.</exception>
+    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is <see langword="null"/>, empty, whitespace or contains characters that cannot be propagated in the tenant header.</exception>
     public ITenantScope BeginScope(string tenantId, string? tenantName = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        if (!TenantPropagation.IsValidTenantId(tenantId))
+            throw new ArgumentException(
+                "The tenant id contains characters that cannot be propagated in the tenant header.",
+                nameof(tenantId)
+            );
         return BeginScope(new TenantContext { TenantId = tenantId, TenantName = tenantName });
     }
 
@@ -143,6 +163,27 @@ public sealed class TenantAccessor : ITenantAccessor
         private int _disposed;
 
         public ITenantContext Context => context;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                _current.Value = previous;
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public IDisposable ClearScope()
+    {
+        var scope = new ClearScopeHandle(_current.Value);
+        _current.Value = null;
+        return scope;
+    }
+
+    private sealed class ClearScopeHandle(ITenantContext? previous) : IDisposable
+    {
+        private int _disposed;
 
         public void Dispose()
         {
@@ -258,9 +299,9 @@ public sealed class TenantConsumeInterceptor(ITenantAccessor accessor) : IMessag
         var tenantId = TenantPropagation.Extract(headers);
 
         // A message published without a tenant must not inherit the tenant of the previous message on this loop.
-        // Returning no scope leaves the ambient tenant null, so Require() fails loudly instead of handing out an
-        // empty tenant that would silently write unpartitioned rows.
-        return tenantId is null ? null : accessor.BeginScope(tenantId);
+        // Clear the ambient value explicitly (and restore it when the handler finishes) so Require() fails loudly
+        // instead of handing out an empty tenant that would silently write unpartitioned rows.
+        return tenantId is null ? accessor.ClearScope() : accessor.BeginScope(tenantId);
     }
 }
 

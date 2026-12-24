@@ -332,9 +332,11 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
     {
         ArgumentNullException.ThrowIfNull(keyPrefix);
 
-        // Prefix invalidation is rare, so taking every stripe gives it a consistent view: no publish can write
-        // between the flight invalidation and the L1/L2 deletion.
+        // Prefix invalidation is rare, so taking every stripe gives the L1 side a consistent view: no publish can
+        // write between the flight invalidation and the L1 deletion. Redis SCAN/DEL runs after the gates are released
+        // so a slow network round-trip does not freeze every cache write in the process.
         int acquired = 0;
+        int removed;
         try
         {
             for (; acquired < _writeGates.Length; acquired++)
@@ -344,15 +346,8 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
                 keyPrefix.Length == 0 || key.StartsWith(keyPrefix, StringComparison.Ordinal)
             );
 
-            var removed = await _l1.RemoveByPrefixAsync(keyPrefix, cancellationToken)
+            removed = await _l1.RemoveByPrefixAsync(keyPrefix, cancellationToken)
                 .ConfigureAwait(false);
-            if (_redis is not null)
-            {
-                removed += await _redis
-                    .DeleteByPrefixAsync(keyPrefix, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            return removed;
         }
         finally
         {
@@ -361,6 +356,14 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
             for (int index = acquired - 1; index >= 0; index--)
                 _writeGates[index].Release();
         }
+
+        if (_redis is not null)
+        {
+            removed += await _redis
+                .DeleteByPrefixAsync(keyPrefix, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        return removed;
     }
 
     /// <inheritdoc/>
@@ -389,11 +392,13 @@ public sealed class HybridRedisCacheProvider : ICacheProvider, IDisposable
             CancellationToken token
         )
         {
-            (bool found, T? existing) = await TryGetFoundAsync<T>(cacheKey, token)
+            // Only L1 is checked outside the flight. L2 is checked once inside the flight, so a miss does not pay for
+            // two Redis GETs while still reusing a value another process wrote.
+            var (l1Found, l1Value) = await _l1.TryGetAsync<T>(cacheKey, token)
                 .ConfigureAwait(false);
-            if (found)
+            if (l1Found)
             {
-                return existing!;
+                return l1Value!;
             }
 
             long generation = GenerationOf(cacheKey);

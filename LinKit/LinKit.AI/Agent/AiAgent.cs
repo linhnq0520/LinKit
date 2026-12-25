@@ -62,6 +62,7 @@ public sealed class AiToolCatalog : IAiToolCatalog
 /// <param name="Temperature">Optional sampling temperature.</param>
 /// <param name="MaxTokens">Optional completion token limit.</param>
 /// <param name="AllowedTools">Optional allowlist of tool names; all registered tools are available when omitted.</param>
+/// <param name="OnToken">Optional callback receiving assistant content deltas as the provider streams them.</param>
 public sealed record AiAgentRequest(
     string UserMessage,
     IReadOnlyList<AiMessage>? History = null,
@@ -70,7 +71,8 @@ public sealed record AiAgentRequest(
     string? Model = null,
     double? Temperature = null,
     int? MaxTokens = null,
-    IReadOnlyList<string>? AllowedTools = null
+    IReadOnlyList<string>? AllowedTools = null,
+    Func<string, ValueTask>? OnToken = null
 );
 
 /// <summary>Trace of one tool invocation performed during an agent run.</summary>
@@ -185,18 +187,18 @@ public sealed class AiAgent(
             cancellationToken.ThrowIfCancellationRequested();
             iterations++;
 
-            AiChatResponse response = await chatClient
-                .CompleteAsync(
-                    new AiChatRequest(
-                        messages.ToArray(),
-                        definitions,
-                        request.Model,
-                        request.Temperature,
-                        request.MaxTokens
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            AiChatRequest chatRequest = new(
+                messages.ToArray(),
+                definitions,
+                request.Model,
+                request.Temperature,
+                request.MaxTokens
+            );
+            AiChatResponse response = request.OnToken is null
+                ? await chatClient.CompleteAsync(chatRequest, cancellationToken).ConfigureAwait(false)
+                : await chatClient
+                    .CompleteStreamingAsync(chatRequest, request.OnToken, cancellationToken)
+                    .ConfigureAwait(false);
 
             provider = response.Provider;
             model = response.Model;

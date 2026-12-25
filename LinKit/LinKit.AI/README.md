@@ -10,8 +10,8 @@ dotnet add package LinKit.AI
 
 | Type | Purpose |
 | --- | --- |
-| `IAiChatClient` | Chat completion contract with messages, tool definitions and usage reporting. |
-| `OpenAiCompatibleChatClient` | Works with OpenAI, Azure OpenAI-compatible gateways, DeepSeek, Ollama, LM Studio, vLLM and similar `/chat/completions` endpoints, including tool calls. |
+| `IAiChatClient` | Chat completion contract with messages, tool definitions and usage reporting; `CompleteStreamingAsync` streams content deltas (default implementation chunks the final reply, OpenAI-compatible provider parses SSE natively). |
+| `OpenAiCompatibleChatClient` | Works with OpenAI, Azure OpenAI-compatible gateways, DeepSeek, Ollama, LM Studio, vLLM and similar `/chat/completions` endpoints, including tool calls and native `stream: true` SSE streaming (content deltas + fragmented tool-call chunks). |
 | `LocalChatClient` | Deterministic offline provider. `ILocalAiPlanner` implementations can drive tool calls or produce grounded answers for demos/tests. |
 | `IAiTool` / `IAiToolCatalog` | Executable tools exposed to the model. |
 | `IAiAgent` / `AiAgent` | Runs the tool-calling loop (execute tools, feed results back, repeat up to `MaxToolIterations`). |
@@ -79,6 +79,25 @@ public sealed class KeywordPlanner : ILocalAiPlanner
     }
 }
 ```
+
+## Streaming
+
+Call `CompleteStreamingAsync(request, onToken)` directly or pass `OnToken` on `AiAgentRequest`:
+
+```csharp
+var tokens = new List<string>();
+AiChatResponse response = await client.CompleteStreamingAsync(
+    new AiChatRequest([new AiMessage(AiRole.User, "Summarize the policy")]),
+    delta =>
+    {
+        tokens.Add(delta);
+        return ValueTask.CompletedTask;
+    }
+);
+// response.Message.Content contains the full assistant reply after streaming finishes.
+```
+
+`OpenAiCompatibleChatClient` sends `stream: true` (with `stream_options.include_usage`) and parses `data:` SSE chunks, accumulating content and `tool_calls` fragments; providers that ignore streaming and return JSON are handled transparently. `LocalChatClient` and custom `IAiChatClient` implementations inherit the default method, which calls `CompleteAsync` and emits the final content in 24-character chunks.
 
 ## Tool calling
 

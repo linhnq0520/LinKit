@@ -137,6 +137,218 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         }
     }
 
+    /// <inheritdoc/>
+    public async Task<AiChatResponse> CompleteStreamingAsync(
+        AiChatRequest request,
+        Func<string, ValueTask>? onToken = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Messages.Count == 0)
+            throw new ArgumentException("At least one message is required.", nameof(request));
+
+        string model = string.IsNullOrWhiteSpace(request.Model) ? _options.ChatModel : request.Model!;
+        var payload = new OpenAiChatRequestDto
+        {
+            Model = model,
+            Temperature = request.Temperature,
+            MaxTokens = request.MaxTokens,
+            Messages = MapMessages(request.Messages),
+            Tools = MapTools(request.Tools),
+            Stream = true,
+            StreamOptions = new OpenAiStreamOptionsDto { IncludeUsage = true },
+        };
+
+        string body = JsonSerializer.Serialize(payload, AiJsonContext.Default.OpenAiChatRequestDto);
+        using var message = new HttpRequestMessage(HttpMethod.Post, BuildEndpoint("chat/completions"))
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        ApplyAuthorization(message);
+
+        HttpResponseMessage response = await SendAsync(message, cancellationToken).ConfigureAwait(false);
+        using (response)
+        {
+            string? mediaType = response.Content.Headers.ContentType?.MediaType;
+            if (!response.IsSuccessStatusCode)
+            {
+                string errorText = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                string snippet = errorText.Length > 1_000 ? errorText[..1_000] : errorText;
+                throw new AiProviderException($"AI provider returned HTTP {(int)response.StatusCode}: {snippet}");
+            }
+
+            if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                // Some OpenAI-compatible servers ignore stream=true and return a regular completion payload.
+                string responseText = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                AiChatResponse fallback = ParseResponse(responseText, model);
+                if (onToken is not null)
+                    await EmitContentAsync(fallback.Message.Content, onToken).ConfigureAwait(false);
+                return fallback;
+            }
+
+            var content = new StringBuilder();
+            var toolCalls = new SortedDictionary<int, StreamingToolCall>();
+            string? finishReason = null;
+            int promptTokens = 0;
+            int completionTokens = 0;
+
+            await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            while (true)
+            {
+                string? line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                if (line is null)
+                    break;
+                if (!line.StartsWith("data:", StringComparison.Ordinal))
+                    continue;
+                string data = line[5..].Trim();
+                if (data.Length == 0)
+                    continue;
+                if (data == "[DONE]")
+                    break;
+
+                OpenAiChatStreamChunkDto? chunk;
+                try
+                {
+                    chunk = JsonSerializer.Deserialize(data, AiJsonContext.Default.OpenAiChatStreamChunkDto);
+                }
+                catch (JsonException ex)
+                {
+                    throw new AiProviderException("AI provider returned an invalid stream chunk.", ex);
+                }
+                if (chunk is null)
+                    continue;
+                if (chunk.Usage is not null)
+                {
+                    promptTokens = chunk.Usage.PromptTokens;
+                    completionTokens = chunk.Usage.CompletionTokens;
+                }
+                if (chunk.Choices is not { Count: > 0 })
+                    continue;
+                OpenAiStreamChoiceDto choice = chunk.Choices[0];
+                if (!string.IsNullOrWhiteSpace(choice.FinishReason))
+                    finishReason = choice.FinishReason;
+                OpenAiStreamDeltaDto? delta = choice.Delta;
+                if (delta is null)
+                    continue;
+                if (!string.IsNullOrEmpty(delta.Content))
+                {
+                    content.Append(delta.Content);
+                    if (onToken is not null)
+                        await onToken(delta.Content).ConfigureAwait(false);
+                }
+                if (delta.ToolCalls is { Count: > 0 })
+                {
+                    foreach (OpenAiStreamToolCallDto callDelta in delta.ToolCalls)
+                    {
+                        if (!toolCalls.TryGetValue(callDelta.Index, out StreamingToolCall? accumulator))
+                        {
+                            accumulator = new StreamingToolCall();
+                            toolCalls[callDelta.Index] = accumulator;
+                        }
+                        if (!string.IsNullOrWhiteSpace(callDelta.Id))
+                            accumulator.Id = callDelta.Id!;
+                        if (callDelta.Function?.Name is { Length: > 0 } name)
+                            accumulator.Name = accumulator.Name.Length == 0 ? name : accumulator.Name + name;
+                        if (callDelta.Function?.Arguments is { Length: > 0 } arguments)
+                            accumulator.Arguments.Append(arguments);
+                    }
+                }
+            }
+
+            List<AiToolCall>? parsedToolCalls = null;
+            if (toolCalls.Count > 0)
+            {
+                parsedToolCalls = new List<AiToolCall>(toolCalls.Count);
+                int index = 0;
+                foreach (StreamingToolCall accumulator in toolCalls.Values)
+                {
+                    string callId = string.IsNullOrWhiteSpace(accumulator.Id) ? $"call_{index}" : accumulator.Id;
+                    string arguments = accumulator.Arguments.Length == 0 ? "{}" : accumulator.Arguments.ToString();
+                    parsedToolCalls.Add(new AiToolCall(callId, accumulator.Name, arguments));
+                    index++;
+                }
+            }
+
+            var assistant = new AiMessage(AiRole.Assistant, content.ToString(), ToolCalls: parsedToolCalls);
+            var usage = new AiUsage(promptTokens, completionTokens);
+            _logger?.LogDebug(
+                "OpenAiCompatible streaming completion finished: model={Model}, finish={FinishReason}, toolCalls={ToolCalls}.",
+                model,
+                finishReason,
+                parsedToolCalls?.Count ?? 0
+            );
+            return new AiChatResponse(assistant, usage, Provider, model, finishReason);
+        }
+    }
+
+    private AiChatResponse ParseResponse(string responseText, string model)
+    {
+        OpenAiChatResponseDto? parsed;
+        try
+        {
+            parsed = JsonSerializer.Deserialize(
+                responseText,
+                AiJsonContext.Default.OpenAiChatResponseDto
+            );
+        }
+        catch (JsonException ex)
+        {
+            throw new AiProviderException("AI provider returned invalid JSON.", ex);
+        }
+
+        OpenAiChoiceDto? choice = parsed?.Choices?.Count > 0 ? parsed.Choices[0] : null;
+        if (choice?.Message is null)
+            throw new AiProviderException("AI provider returned no completion choices.");
+
+        List<AiToolCall>? toolCalls = null;
+        if (choice.Message.ToolCalls is { Count: > 0 })
+        {
+            toolCalls = new List<AiToolCall>(choice.Message.ToolCalls.Count);
+            for (int i = 0; i < choice.Message.ToolCalls.Count; i++)
+            {
+                OpenAiToolCallDto call = choice.Message.ToolCalls[i];
+                string callId = string.IsNullOrWhiteSpace(call.Id) ? $"call_{i}" : call.Id;
+                string arguments = string.IsNullOrWhiteSpace(call.Function.Arguments)
+                    ? "{}"
+                    : call.Function.Arguments;
+                toolCalls.Add(new AiToolCall(callId, call.Function.Name, arguments));
+            }
+        }
+
+        var assistant = new AiMessage(
+            AiRole.Assistant,
+            choice.Message.Content ?? string.Empty,
+            ToolCalls: toolCalls
+        );
+        var usage = new AiUsage(
+            parsed!.Usage?.PromptTokens ?? 0,
+            parsed.Usage?.CompletionTokens ?? 0
+        );
+        return new AiChatResponse(assistant, usage, Provider, model, choice.FinishReason);
+    }
+
+    private static async Task EmitContentAsync(string? content, Func<string, ValueTask> onToken)
+    {
+        if (string.IsNullOrEmpty(content))
+            return;
+        const int chunkSize = 24;
+        for (int offset = 0; offset < content.Length; offset += chunkSize)
+        {
+            string delta = content.Substring(offset, Math.Min(chunkSize, content.Length - offset));
+            await onToken(delta).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class StreamingToolCall
+    {
+        public string Id { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public StringBuilder Arguments { get; } = new();
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage message,
         CancellationToken cancellationToken

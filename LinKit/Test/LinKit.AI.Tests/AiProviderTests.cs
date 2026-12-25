@@ -382,6 +382,58 @@ public sealed class AiProviderTests
         Assert.Contains("ping", result.Reply);
     }
 
+    [Fact]
+    public async Task ChatClientStreamsSseContentDeltasAndToolCallChunks()
+    {
+        string sse =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n"
+            + "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n"
+            + "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n"
+            + "data: [DONE]\n\n";
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sse, Encoding.UTF8, "text/event-stream"),
+        });
+        using var http = new HttpClient(handler);
+        var client = new OpenAiCompatibleChatClient(http, Options());
+        var tokens = new List<string>();
+
+        AiChatResponse response = await client.CompleteStreamingAsync(
+            new AiChatRequest([new AiMessage(AiRole.User, "hi")]),
+            token =>
+            {
+                tokens.Add(token);
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        Assert.Equal(["Hel", "lo"], tokens);
+        Assert.Equal("Hello", response.Message.Content);
+        Assert.Equal(5, response.Usage.PromptTokens);
+        Assert.Equal(2, response.Usage.CompletionTokens);
+        Assert.Equal("stop", response.FinishReason);
+        using JsonDocument sent = JsonDocument.Parse(handler.LastBody!);
+        Assert.True(sent.RootElement.GetProperty("stream").GetBoolean());
+
+        string toolSse =
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_9\",\"type\":\"function\",\"function\":{\"name\":\"list_modules\",\"arguments\":\"{\\\"lim\"}}]}}]}\n\n"
+            + "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"it\\\":5}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+            + "data: [DONE]\n\n";
+        using var toolHttp = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(toolSse, Encoding.UTF8, "text/event-stream"),
+        }));
+        var toolClient = new OpenAiCompatibleChatClient(toolHttp, Options());
+        AiChatResponse toolResponse = await toolClient.CompleteStreamingAsync(
+            new AiChatRequest([new AiMessage(AiRole.User, "modules")])
+        );
+        AiToolCall toolCall = Assert.Single(toolResponse.Message.ToolCalls!);
+        Assert.Equal("call_9", toolCall.Id);
+        Assert.Equal("list_modules", toolCall.Name);
+        Assert.Equal("{\"limit\":5}", toolCall.ArgumentsJson);
+        Assert.Equal("tool_calls", toolResponse.FinishReason);
+    }
+
     private sealed class EchoTool : IAiTool
     {
         public string Name => "echo";

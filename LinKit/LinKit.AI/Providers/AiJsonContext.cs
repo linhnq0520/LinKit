@@ -7,6 +7,7 @@ namespace LinKit.AI.Providers;
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(OpenAiChatRequestDto))]
 [JsonSerializable(typeof(OpenAiChatResponseDto))]
+[JsonSerializable(typeof(OpenAiChatStreamChunkDto))]
 [JsonSerializable(typeof(OpenAiEmbeddingRequestDto))]
 [JsonSerializable(typeof(OpenAiEmbeddingResponseDto))]
 internal sealed partial class AiJsonContext : JsonSerializerContext { }
@@ -27,6 +28,18 @@ internal sealed class OpenAiChatRequestDto
 
     [JsonPropertyName("tools")]
     public List<OpenAiToolDto>? Tools { get; set; }
+
+    [JsonPropertyName("stream")]
+    public bool? Stream { get; set; }
+
+    [JsonPropertyName("stream_options")]
+    public OpenAiStreamOptionsDto? StreamOptions { get; set; }
+}
+
+internal sealed class OpenAiStreamOptionsDto
+{
+    [JsonPropertyName("include_usage")]
+    public bool IncludeUsage { get; set; }
 }
 
 internal sealed class OpenAiMessageDto
@@ -105,6 +118,57 @@ internal sealed class OpenAiChoiceDto
 
     [JsonPropertyName("finish_reason")]
     public string? FinishReason { get; set; }
+}
+
+internal sealed class OpenAiChatStreamChunkDto
+{
+    [JsonPropertyName("choices")]
+    public List<OpenAiStreamChoiceDto>? Choices { get; set; }
+
+    [JsonPropertyName("usage")]
+    public OpenAiUsageDto? Usage { get; set; }
+}
+
+internal sealed class OpenAiStreamChoiceDto
+{
+    [JsonPropertyName("delta")]
+    public OpenAiStreamDeltaDto? Delta { get; set; }
+
+    [JsonPropertyName("finish_reason")]
+    public string? FinishReason { get; set; }
+}
+
+internal sealed class OpenAiStreamDeltaDto
+{
+    [JsonPropertyName("content")]
+    public string? Content { get; set; }
+
+    [JsonPropertyName("tool_calls")]
+    public List<OpenAiStreamToolCallDto>? ToolCalls { get; set; }
+}
+
+internal sealed class OpenAiStreamToolCallDto
+{
+    [JsonPropertyName("index")]
+    public int Index { get; set; }
+
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
+
+    [JsonPropertyName("function")]
+    public OpenAiStreamFunctionDto? Function { get; set; }
+}
+
+internal sealed class OpenAiStreamFunctionDto
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("arguments")]
+    public string? Arguments { get; set; }
 }
 
 internal sealed class OpenAiUsageDto

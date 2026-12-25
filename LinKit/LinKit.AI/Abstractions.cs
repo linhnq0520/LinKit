@@ -101,6 +101,35 @@ public interface IAiChatClient
     /// <param name="cancellationToken">Token used to cancel the provider call.</param>
     /// <returns>The model response.</returns>
     Task<AiChatResponse> CompleteAsync(AiChatRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Executes one chat completion call and streams assistant content deltas through <paramref name="onToken"/>.
+    /// Providers that support server-sent event streaming override this method to forward tokens as they arrive;
+    /// the default implementation calls <see cref="CompleteAsync"/> and emits the final content in chunks.
+    /// </summary>
+    /// <param name="request">Messages, tools and sampling options.</param>
+    /// <param name="onToken">Optional callback invoked for each content delta in order.</param>
+    /// <param name="cancellationToken">Token used to cancel the provider call.</param>
+    /// <returns>The complete model response after streaming finishes.</returns>
+    async Task<AiChatResponse> CompleteStreamingAsync(
+        AiChatRequest request,
+        Func<string, ValueTask>? onToken = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        AiChatResponse response = await CompleteAsync(request, cancellationToken).ConfigureAwait(false);
+        if (onToken is not null && !string.IsNullOrEmpty(response.Message.Content))
+        {
+            const int chunkSize = 24;
+            string content = response.Message.Content;
+            for (int offset = 0; offset < content.Length; offset += chunkSize)
+            {
+                string delta = content.Substring(offset, Math.Min(chunkSize, content.Length - offset));
+                await onToken(delta).ConfigureAwait(false);
+            }
+        }
+        return response;
+    }
 }
 
 /// <summary>Provider-agnostic text embedding generator.</summary>

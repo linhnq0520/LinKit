@@ -72,6 +72,7 @@ public sealed class ProductService(ICacheProvider cache, IProductRepository prod
 - Transient network errors and timeouts are logged (Warning) and treated as cache misses.
 - `ReadTimeout` (default 5s) prevents hung-Redis stalls; an optional `ILogger` can be injected.
 - Buffered RESP reading (`ArrayPool`) replaces byte-at-a-time reads.
+- `SetIfNotExistsAsync` (`SET key value PX ttl NX`) and `CompareAndDeleteAsync` (Lua compare-and-delete) provide atomic primitives for distributed locks and leader election.
 
 ## Direct operations
 

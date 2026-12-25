@@ -304,6 +304,82 @@ public sealed class Resp2RedisClient : IDisposable
         return reply is { Kind: ReplyKind.SimpleString } && IsOk(reply.Text);
     }
 
+    /// <summary>
+    /// Atomically stores a raw value only when the key does not exist (<c>SET key value PX ttl NX</c>).
+    /// Useful for distributed locks and leader election.
+    /// </summary>
+    /// <param name="key">Unprefixed key; the configured key prefix is applied automatically.</param>
+    /// <param name="value">Payload to store.</param>
+    /// <param name="ttl">Absolute time-to-live; must be positive.</param>
+    /// <param name="ct">Token used to abort the command.</param>
+    /// <returns><see langword="true"/> when the key was created; <see langword="false"/> when it already existed or the call failed transiently.</returns>
+    public async Task<bool> SetIfNotExistsAsync(
+        string key,
+        byte[] value,
+        TimeSpan ttl,
+        CancellationToken ct = default
+    )
+    {
+        if (ttl <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(ttl), "TTL must be positive.");
+        long milliseconds = Math.Max(1, (long)ttl.TotalMilliseconds);
+
+        Reply? reply = await ExecuteAsync(
+                "SET NX",
+                key,
+                buffer =>
+                {
+                    AppendHeader(buffer, 6);
+                    AppendBulkString(buffer, "SET");
+                    AppendBulkString(buffer, Prefixed(key));
+                    AppendBulkBytes(buffer, value);
+                    AppendBulkString(buffer, "PX");
+                    AppendBulkString(buffer, milliseconds.ToString(CultureInfo.InvariantCulture));
+                    AppendBulkString(buffer, "NX");
+                },
+                ct
+            )
+            .ConfigureAwait(false);
+
+        return reply is { Kind: ReplyKind.SimpleString } && IsOk(reply.Text);
+    }
+
+    /// <summary>
+    /// Atomically deletes a key only when its current value equals <paramref name="expectedValue"/>
+    /// (Lua compare-and-delete), for safely releasing a lock owned by this caller.
+    /// </summary>
+    /// <param name="key">Unprefixed key; the configured key prefix is applied automatically.</param>
+    /// <param name="expectedValue">The value previously stored by <see cref="SetIfNotExistsAsync"/>.</param>
+    /// <param name="ct">Token used to abort the command.</param>
+    /// <returns><see langword="true"/> when the key was deleted.</returns>
+    public async Task<bool> CompareAndDeleteAsync(
+        string key,
+        byte[] expectedValue,
+        CancellationToken ct = default
+    )
+    {
+        const string script = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
+        string redisKey = Prefixed(key);
+
+        Reply? reply = await ExecuteAsync(
+                "EVAL",
+                key,
+                buffer =>
+                {
+                    AppendHeader(buffer, 5);
+                    AppendBulkString(buffer, "EVAL");
+                    AppendBulkString(buffer, script);
+                    AppendBulkString(buffer, "1");
+                    AppendBulkString(buffer, redisKey);
+                    AppendBulkBytes(buffer, expectedValue);
+                },
+                ct
+            )
+            .ConfigureAwait(false);
+
+        return reply is { Kind: ReplyKind.Integer } && reply.Integer > 0;
+    }
+
     /// <summary>Deletes a single key.</summary>
     /// <param name="key">Unprefixed key; the configured key prefix is applied automatically.</param>
     /// <param name="ct">Token used to abort the command.</param>

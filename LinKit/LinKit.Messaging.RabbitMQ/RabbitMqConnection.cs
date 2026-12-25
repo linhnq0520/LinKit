@@ -356,6 +356,8 @@ public sealed class RabbitMqConnection : IBrokerConnection
 
             channel.ModelShutdown += onModelShutdown;
             connection.ConnectionShutdown += onConnectionShutdown;
+            if (!channel.IsOpen || !connection.IsOpen)
+                shutdown.TrySetResult();
 
             var consumer = new AsyncEventingBasicConsumer(channel);
 
@@ -444,8 +446,16 @@ public sealed class RabbitMqConnection : IBrokerConnection
 
             try
             {
-                await Task.WhenAny(Task.Delay(Timeout.Infinite, stoppingToken), shutdown.Task)
-                    .ConfigureAwait(false);
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                try
+                {
+                    await Task.WhenAny(Task.Delay(Timeout.Infinite, waitCts.Token), shutdown.Task)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    waitCts.Cancel();
+                }
             }
             finally
             {
@@ -579,7 +589,7 @@ public sealed class RabbitMqConnection : IBrokerConnection
             // rewrite MessageId.
             string publishId = Guid.NewGuid().ToString("N");
             retryHeaders[PublishIdHeader] = Encoding.UTF8.GetBytes(publishId);
-            bool returned = false;
+            int returned = 0;
             EventHandler<BasicReturnEventArgs> onReturn = (_, args) =>
             {
                 if (
@@ -589,7 +599,7 @@ public sealed class RabbitMqConnection : IBrokerConnection
                     && Encoding.UTF8.GetString(bytes) == publishId
                 )
                 {
-                    returned = true;
+                    Volatile.Write(ref returned, 1);
                 }
             };
             channel.BasicReturn += onReturn;
@@ -608,7 +618,7 @@ public sealed class RabbitMqConnection : IBrokerConnection
                     throw new IOException("The broker did not confirm the retry/dead-letter publish.");
                 }
 
-                if (returned)
+                if (Volatile.Read(ref returned) != 0)
                 {
                     // mandatory + basic.return: no queue is bound to the target. Acking would lose the message.
                     _logger?.LogError(

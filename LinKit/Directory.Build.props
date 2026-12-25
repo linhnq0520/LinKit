@@ -29,7 +29,8 @@
       Condition="'$(LinKitIsGenerator)' != 'true'
                  and $(MSBuildProjectName.StartsWith('LinKit.'))
                  and !$(MSBuildProjectName.EndsWith('.Tests'))
-                 and !$(MSBuildProjectName.EndsWith('.AotSmoke'))"
+                 and !$(MSBuildProjectName.EndsWith('.AotSmoke'))
+                 and !$(MSBuildProjectName.EndsWith('.Benchmarks'))"
       >true</LinKitIsLibrary>
   </PropertyGroup>
 

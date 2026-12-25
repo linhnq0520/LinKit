@@ -67,6 +67,92 @@ public sealed class CoreHardeningTests
         );
     }
 
+    [Fact]
+    public void Scheduler_DstFallBackSecondPassDoesNotBusyLoop()
+    {
+        // 2026-11-01 is US DST fall-back: 01:00..02:00 America/New_York repeats (EDT -04:00 then EST -05:00).
+        // At 06:05 UTC it is 01:05 EST (second pass); a daily job scheduled for 01:30 must wait 25 minutes until
+        // 06:30 UTC (01:30 EST) instead of picking the already-elapsed 05:30 UTC (01:30 EDT) and clamping to 100ms.
+        var config = new JobConfig
+        {
+            Name = "dst-daily",
+            ScheduleType = ScheduleType.Daily,
+            TimeOfDay = "01:30:00",
+            TimeZoneId = "America/New_York",
+        };
+
+        TimeSpan delay = Scheduler.GetNextDelay(
+            config,
+            new DateTime(2026, 11, 1, 6, 5, 0, DateTimeKind.Utc)
+        );
+
+        Assert.Equal(TimeSpan.FromMinutes(25), delay);
+    }
+
+    [Fact]
+    public async Task Resilience_NegativeRetryAfterIsClampedToZero()
+    {
+        var time = new FakeTimeProvider();
+        int attempts = 0;
+        var options = new ResilienceOptions
+        {
+            MaxRetries = 1,
+            RetryDelay = TimeSpan.FromMilliseconds(50),
+            MaxRetryDelay = TimeSpan.FromSeconds(1),
+            RetryAfter = _ => TimeSpan.FromSeconds(-5),
+        };
+
+        int result = await ResiliencePipeline.ExecuteAsync(
+            "neg-retry-after-" + Guid.NewGuid().ToString("N"),
+            _ =>
+            {
+                if (++attempts == 1)
+                    throw new IOException("transient");
+                return Task.FromResult(42);
+            },
+            options,
+            timeProvider: time
+        );
+
+        Assert.Equal(42, result);
+        Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public async Task Resilience_RetryDelayWithJitterNeverExceedsMaxRetryDelay()
+    {
+        var options = new ResilienceOptions
+        {
+            MaxRetries = 1,
+            RetryDelay = TimeSpan.FromMilliseconds(20),
+            MaxRetryDelay = TimeSpan.FromMilliseconds(20),
+            Backoff = LinKit.Core.Resilience.BackoffType.Exponential,
+        };
+
+        for (int i = 0; i < 20; i++)
+        {
+            var time = new FakeTimeProvider();
+            int attempts = 0;
+            Task<int> run = ResiliencePipeline.ExecuteAsync(
+                "cap-jitter-" + Guid.NewGuid().ToString("N"),
+                _ =>
+                {
+                    if (++attempts == 1)
+                        throw new IOException("transient");
+                    return Task.FromResult(7);
+                },
+                options,
+                timeProvider: time
+            );
+
+            // Advancing by exactly MaxRetryDelay must always release the retry timer.
+            time.Advance(options.MaxRetryDelay);
+            int value = await run;
+            Assert.Equal(7, value);
+            Assert.Equal(2, attempts);
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-5)]

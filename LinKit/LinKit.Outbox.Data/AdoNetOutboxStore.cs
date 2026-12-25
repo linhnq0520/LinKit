@@ -115,7 +115,7 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
         );
         var indexColumns = string.Join(
             ", ",
-            Q("ProcessedAtUtc"),
+            Q("Status"),
             Q("NextAttemptAtUtc"),
             Q("LockedUntilUtc"),
             Q("CreatedAtUtc")
@@ -458,6 +458,8 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                 cancellationToken
             )
             .ConfigureAwait(false);
+        // UPDATE ... RETURNING does not guarantee row order matches the subquery ORDER BY; restore FIFO order.
+        claimed.Sort(static (a, b) => a.CreatedAtUtc.CompareTo(b.CreatedAtUtc));
         return claimed;
     }
 
@@ -498,6 +500,8 @@ public sealed class AdoNetOutboxStore : IOutboxStore, IAdoNetSchemaStore
                 cancellationToken
             )
             .ConfigureAwait(false);
+        // UPDATE ... OUTPUT does not guarantee row order matches the CTE ORDER BY; restore FIFO order.
+        claimed.Sort(static (a, b) => a.CreatedAtUtc.CompareTo(b.CreatedAtUtc));
         return claimed;
     }
 

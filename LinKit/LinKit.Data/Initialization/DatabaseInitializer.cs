@@ -705,8 +705,8 @@ EXEC (@sqlRole);";
             sysConn.ConnectionString = systemConnStr;
             await sysConn.OpenAsync(ct);
 
-            var sanitizedUser = userOpt.Username!.Replace("'", "''");
-            var escapedPass = (userOpt.Password ?? "").Replace("'", "''");
+            var sanitizedUser = (userOpt.Username ?? "").Replace("\\", "\\\\").Replace("'", "''");
+            var escapedPass = (userOpt.Password ?? "").Replace("\\", "\\\\").Replace("'", "''");
             var sanitizedDb = targetDbName.Replace("`", "``");
 
             await using (var cmd = sysConn.CreateCommand())

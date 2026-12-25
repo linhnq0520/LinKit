@@ -988,6 +988,8 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine("        // would look for JsonTypeInfo<object> under Native AOT.");
         sb.AppendLine("        private static IResult ToResult<T>(global::LinKit.Core.Results.Result<T> result, int statusCode = 200)");
         sb.AppendLine("        {");
+        sb.AppendLine("            if (result is null)");
+        sb.AppendLine("                return Microsoft.AspNetCore.Http.Results.NotFound();");
         sb.AppendLine("            if (!result.IsSuccess)");
         sb.AppendLine("                return ToResult((global::LinKit.Core.Results.Result)result, statusCode);");
         sb.AppendLine();
@@ -1001,7 +1003,7 @@ internal static class EndpointsGeneratorPart
         sb.AppendLine("                201 => Microsoft.AspNetCore.Http.TypedResults.Created(string.Empty, value),");
         sb.AppendLine("                202 => Microsoft.AspNetCore.Http.TypedResults.Accepted(string.Empty, value),");
         sb.AppendLine("                204 => Microsoft.AspNetCore.Http.Results.NoContent(),");
-        sb.AppendLine("                _ => Microsoft.AspNetCore.Http.Results.Json(value, statusCode: statusCode)");
+        sb.AppendLine("                _ => Microsoft.AspNetCore.Http.TypedResults.Json(value, statusCode: statusCode)");
         sb.AppendLine("            };");
         sb.AppendLine("        }");
         sb.AppendLine();
@@ -1255,7 +1257,14 @@ internal static class EndpointsGeneratorPart
         {
             string normPrefix = NormalizeRoute(groupInfo.Prefix);
             string routePath = endpoint.Route;
-            if (routePath.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase))
+            // Require a segment boundary ('/' or exact match) so prefix "/api/order" never strips "/api/orders" into "/api/order/s".
+            if (routePath.Equals(normPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                routePath = string.Empty;
+            }
+            else if (
+                routePath.StartsWith(normPrefix + "/", StringComparison.OrdinalIgnoreCase)
+            )
             {
                 routePath = routePath.Substring(normPrefix.Length);
             }

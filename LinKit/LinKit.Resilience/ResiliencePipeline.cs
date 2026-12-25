@@ -165,7 +165,11 @@ public static class ResiliencePipeline
                     TimeSpan delay =
                         options.RetryAfter?.Invoke(ex) is { } serverDelay
                             ? TimeSpan.FromMilliseconds(
-                                Math.Min(serverDelay.TotalMilliseconds, options.MaxRetryDelay.TotalMilliseconds)
+                                Math.Clamp(
+                                    serverDelay.TotalMilliseconds,
+                                    0,
+                                    options.MaxRetryDelay.TotalMilliseconds
+                                )
                             )
                             : ComputeDelay(options, attempt);
 
@@ -263,7 +267,10 @@ public static class ResiliencePipeline
             o.RetryDelay.TotalMilliseconds * factor,
             o.MaxRetryDelay.TotalMilliseconds
         );
-        double jittered = capped * (0.9 + (Random.Shared.NextDouble() * 0.2));
+        double jittered = Math.Min(
+            capped * (0.9 + (Random.Shared.NextDouble() * 0.2)),
+            o.MaxRetryDelay.TotalMilliseconds
+        );
         return TimeSpan.FromMilliseconds(jittered);
     }
 }

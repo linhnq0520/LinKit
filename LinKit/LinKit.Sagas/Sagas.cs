@@ -475,6 +475,11 @@ public class SagaCoordinator<TData>
 
             return data;
         }
+        catch (SagaConcurrencyException)
+        {
+            // Another worker already advanced this saga; never run compensation and undo the winning worker's state.
+            throw;
+        }
         catch (Exception ex)
         {
             _logger?.LogError(
@@ -558,6 +563,11 @@ public class SagaCoordinator<TData>
 
                 executedSteps.Push(step);
             }
+            catch (SagaConcurrencyException)
+            {
+                // Another worker already advanced this saga; never run compensation and undo the winning worker's state.
+                throw;
+            }
             catch (Exception ex)
             {
                 _logger?.LogError(
@@ -573,15 +583,18 @@ public class SagaCoordinator<TData>
                 // 1. Compensate the failed step itself (when its side effect already ran), then
                 // 2. compensate the previously completed steps in reverse order (LIFO).
                 // Both paths skip steps this saga already compensated, so a retried saga is safe.
-                await CompensateSafelyAsync(step, data, compCts.Token);
+                bool allCompensated = await CompensateSafelyAsync(step, data, compCts.Token);
                 while (executedSteps.Count > 0)
                 {
-                    await CompensateSafelyAsync(executedSteps.Pop(), data, compCts.Token);
+                    if (!await CompensateSafelyAsync(executedSteps.Pop(), data, compCts.Token))
+                        allCompensated = false;
                 }
 
                 try
                 {
-                    data.CurrentState = $"{step.NextState}_Compensated";
+                    data.CurrentState = allCompensated
+                        ? $"{step.NextState}_Compensated"
+                        : $"{step.NextState}_CompensationFailed";
                     await _repository.SaveAsync(data, compCts.Token);
                 }
                 catch (Exception saveEx)
@@ -604,7 +617,7 @@ public class SagaCoordinator<TData>
     /// Compensates one step at most once per correlation id: a retried saga that re-enters the failure path cannot undo
     /// the same side effect twice. A compensation that throws is not recorded, so a later retry attempts it again.
     /// </summary>
-    private async Task CompensateSafelyAsync(
+    private async Task<bool> CompensateSafelyAsync(
         ISagaExecutableStep<TData> step,
         TData data,
         CancellationToken cancellationToken
@@ -618,7 +631,7 @@ public class SagaCoordinator<TData>
                 step.Name,
                 data.CorrelationId
             );
-            return;
+            return true;
         }
 
         try
@@ -630,6 +643,7 @@ public class SagaCoordinator<TData>
             );
             await step.CompensateAsync(data, cancellationToken);
             compensatedSteps.Add(step.Name);
+            return true;
         }
         catch (Exception compEx)
         {
@@ -639,6 +653,7 @@ public class SagaCoordinator<TData>
                 step.Name,
                 data.CorrelationId
             );
+            return false;
         }
     }
 }

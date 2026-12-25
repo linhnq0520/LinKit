@@ -163,22 +163,31 @@ public static class Scheduler
 
         if (config.UtcOffsetHours is double offsetHours)
         {
-            var offset = TimeSpan.FromHours(offsetHours);
-
-            if (offset >= TimeSpan.FromHours(-14) && offset <= TimeSpan.FromHours(14))
+            if (
+                !double.IsNaN(offsetHours)
+                && !double.IsInfinity(offsetHours)
+                && offsetHours >= -14
+                && offsetHours <= 14
+            )
             {
-                var key = $"UTC{FormatOffset(offset)}";
+                // TimeZoneInfo.CreateCustomTimeZone requires whole-minute offsets.
+                var totalMinutes = (int)Math.Round(offsetHours * 60, MidpointRounding.AwayFromZero);
+                var offset = TimeSpan.FromMinutes(totalMinutes);
+                if (offset >= TimeSpan.FromHours(-14) && offset <= TimeSpan.FromHours(14))
+                {
+                    var key = $"UTC{FormatOffset(offset)}";
 
-                return _tzCache.GetOrAdd(
-                    key,
-                    _ =>
-                        TimeZoneInfo.CreateCustomTimeZone(
-                            id: key,
-                            baseUtcOffset: offset,
-                            displayName: key,
-                            standardDisplayName: key
-                        )
-                );
+                    return _tzCache.GetOrAdd(
+                        key,
+                        _ =>
+                            TimeZoneInfo.CreateCustomTimeZone(
+                                id: key,
+                                baseUtcOffset: offset,
+                                displayName: key,
+                                standardDisplayName: key
+                            )
+                    );
+                }
             }
 
             logger?.LogWarning(
@@ -198,7 +207,7 @@ public static class Scheduler
         return $"{sign}{abs:hh\\:mm}";
     }
 
-    private static DateTime SafeConvertToUtc(DateTime localTime, TimeZoneInfo tz)
+    private static DateTime SafeConvertToUtc(DateTime localTime, TimeZoneInfo tz, DateTime nowUtc)
     {
         // DST invalid time (spring forward). Walk forward in bounded steps instead of assuming a one-hour gap:
         // some zones skip 30 minutes and a gap can start at midnight.
@@ -208,11 +217,17 @@ public static class Scheduler
             localTime = localTime.AddMinutes(15);
         }
 
-        // Ambiguous local time (daylight saving fall-back): pick the earlier offset so the job runs in the first pass.
+        // Ambiguous local time (daylight saving fall-back): pick the earlier offset (first pass) when it is still in
+        // the future; if the first pass already elapsed (we are now inside the second pass), pick the later offset so
+        // nextUtc never falls behind nowUtc and triggers a 100ms busy loop.
         if (tz.IsAmbiguousTime(localTime))
         {
             var offsets = tz.GetAmbiguousTimeOffsets(localTime);
-            return new DateTimeOffset(localTime, offsets.Max()).UtcDateTime;
+            var firstPassUtc = new DateTimeOffset(localTime, offsets.Max()).UtcDateTime;
+            if (firstPassUtc > nowUtc)
+                return firstPassUtc;
+
+            return new DateTimeOffset(localTime, offsets.Min()).UtcDateTime;
         }
 
         return TimeZoneInfo.ConvertTimeToUtc(localTime, tz);
@@ -235,7 +250,9 @@ public static class Scheduler
 
         var nextLocal = nowLocal >= scheduledToday ? scheduledToday.AddDays(1) : scheduledToday;
 
-        var nextUtc = SafeConvertToUtc(nextLocal, tz);
+        var nextUtc = SafeConvertToUtc(nextLocal, tz, nowUtc);
+        if (nextUtc <= nowUtc)
+            nextUtc = SafeConvertToUtc(nextLocal.AddDays(1), tz, nowUtc);
 
         return nextUtc - nowUtc;
     }
@@ -267,7 +284,9 @@ public static class Scheduler
 
         var nextLocal = nowLocal.Date.AddDays(daysToAdd) + timeOfDay;
 
-        var nextUtc = SafeConvertToUtc(nextLocal, tz);
+        var nextUtc = SafeConvertToUtc(nextLocal, tz, nowUtc);
+        if (nextUtc <= nowUtc)
+            nextUtc = SafeConvertToUtc(nextLocal.AddDays(7), tz, nowUtc);
 
         return nextUtc - nowUtc;
     }
@@ -307,7 +326,18 @@ public static class Scheduler
             );
         }
 
-        var nextUtc = SafeConvertToUtc(nextLocal, tz);
+        var nextUtc = SafeConvertToUtc(nextLocal, tz, nowUtc);
+        if (nextUtc <= nowUtc)
+        {
+            var nextMonth = nextLocal.AddMonths(1);
+            nextLocal = GetNextMonthlyOccurrence(
+                nextMonth.Year,
+                nextMonth.Month,
+                config.DayOfMonth.Value,
+                timeOfDay
+            );
+            nextUtc = SafeConvertToUtc(nextLocal, tz, nowUtc);
+        }
 
         return nextUtc - nowUtc;
     }

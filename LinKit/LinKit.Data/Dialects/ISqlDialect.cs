@@ -1195,7 +1195,7 @@ public class OracleDialect : ISqlDialect
             sb.Append($", {name}CHECK ({check.SqlExpression})");
         }
 
-        sb.Append(");");
+        sb.Append(")");
         return $"BEGIN EXECUTE IMMEDIATE '{SqlDialectHelper.EscapeLiteral(sb.ToString())}'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;";
     }
 

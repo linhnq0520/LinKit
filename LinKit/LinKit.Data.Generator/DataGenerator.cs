@@ -3189,6 +3189,95 @@ public class DataGenerator : IIncrementalGenerator
             sb.AppendLine("    }");
 
             sb.AppendLine("}");
+
+            // Safe default IRepository: delegate standard CRUD to the typed repository, which enforces tenant,
+            // soft-delete and optimistic concurrency. Query/raw-SQL escape hatches are rejected on the default
+            // interface so a consumer cannot silently bypass those guards; use the typed repository for them.
+            var safeRepoName = $"{entity.Name}SafeRepository";
+            var typedRepoFullName = string.IsNullOrWhiteSpace(entity.Namespace)
+                ? $"global::{entity.Name}TypedRepository"
+                : $"global::{entity.Namespace}.{entity.Name}TypedRepository";
+            var safeInterfaces = new List<string>
+            {
+                $"global::LinKit.Data.IRepository<{entity.FullName}, {pkType}>",
+            };
+            if (
+                customInterface is not null
+                && customInterface.QueryMethods.Count == 0
+                && !string.Equals(
+                    customInterface.InterfaceFullName,
+                    entity.RepositoryInterfaceFullName,
+                    StringComparison.Ordinal
+                )
+            )
+                safeInterfaces.Add(customInterface.InterfaceFullName);
+            if (
+                entity.RepositoryInterfaceFullName is not null
+                && (customInterface is null || customInterface.QueryMethods.Count == 0)
+            )
+                safeInterfaces.Add(entity.RepositoryInterfaceFullName);
+
+            sb.AppendLine(
+                $"public sealed class {safeRepoName} : {string.Join(", ", safeInterfaces)}"
+            );
+            sb.AppendLine("{");
+            sb.AppendLine($"    private readonly {typedRepoFullName} _inner;");
+            sb.AppendLine($"    public {safeRepoName}({typedRepoFullName} inner) => _inner = inner;");
+            sb.AppendLine(
+                $"    public Task<{entity.FullName}?> GetByIdAsync({pkType} id, CancellationToken ct = default) => _inner.GetByIdAsync(id, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task<List<{entity.FullName}>> ListAsync(int skip = 0, int take = 100, CancellationToken ct = default) => _inner.ListAsync(skip, take, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task<PagedResult<{entity.FullName}>> GetPagedAsync(int pageNumber, int pageSize, CancellationToken ct = default) => _inner.GetPagedAsync(pageNumber, pageSize, ct);"
+            );
+            sb.AppendLine(
+                $"    public async Task InsertAsync({entity.FullName} entity, CancellationToken ct = default) => await _inner.InsertAsync(entity, ct).ConfigureAwait(false);"
+            );
+            sb.AppendLine(
+                $"    public Task InsertRangeAsync(IEnumerable<{entity.FullName}> entities, CancellationToken ct = default) => _inner.InsertRangeAsync(entities, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task UpdateAsync({entity.FullName} entity, CancellationToken ct = default) => _inner.UpdateAsync(entity, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task UpdateRangeAsync(IEnumerable<{entity.FullName}> entities, CancellationToken ct = default) => _inner.UpdateRangeAsync(entities, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task DeleteAsync({pkType} id, CancellationToken ct = default) => _inner.DeleteAsync(id, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task DeleteRangeAsync(IEnumerable<{pkType}> ids, CancellationToken ct = default) => _inner.DeleteRangeAsync(ids, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task<long> CountAsync(CancellationToken ct = default) => _inner.CountAsync(ct);"
+            );
+            sb.AppendLine(
+                $"    public Task<bool> ExistsAsync({pkType} id, CancellationToken ct = default) => _inner.ExistsAsync(id, ct);"
+            );
+            sb.AppendLine(
+                $"    public Task<List<{entity.FullName}>> QuerySqlAsync(string sql, object? parameters = null, CancellationToken ct = default) => throw new NotSupportedException(\"Use the typed repository for raw SQL so tenant and soft-delete guards are not bypassed.\");"
+            );
+            sb.AppendLine(
+                $"    public Task<{entity.FullName}?> QuerySingleSqlAsync(string sql, object? parameters = null, CancellationToken ct = default) => throw new NotSupportedException(\"Use the typed repository for raw SQL so tenant and soft-delete guards are not bypassed.\");"
+            );
+            sb.AppendLine(
+                "    public Task<int> ExecuteSqlAsync(string sql, object? parameters = null, CancellationToken ct = default) => throw new NotSupportedException(\"Use the typed repository or DataSession for raw SQL.\");"
+            );
+            sb.AppendLine(
+                "    public Task<TScalar?> ExecuteScalarSqlAsync<TScalar>(string sql, object? parameters = null, CancellationToken ct = default) => throw new NotSupportedException(\"Use the typed repository or DataSession for raw SQL.\");"
+            );
+            sb.AppendLine(
+                $"    public global::LinKit.Data.IFluentQuery<{entity.FullName}> Query() => throw new NotSupportedException(\"Use the typed repository Query() so tenant and soft-delete guards are not bypassed.\");"
+            );
+            sb.AppendLine(
+                $"    public global::LinKit.Data.ILinKitQueryable<{entity.FullName}> Table => throw new NotSupportedException(\"Use the typed repository Table for tenant-safe queries.\");"
+            );
+            sb.AppendLine(
+                $"    public global::LinKit.Data.ILinKitQueryable<{entity.FullName}> AsQueryable() => throw new NotSupportedException(\"Use the typed repository AsQueryable for tenant-safe queries.\");"
+            );
+            sb.AppendLine("}");
             sb.AppendLine();
         }
 
@@ -3313,17 +3402,35 @@ public class DataGenerator : IIncrementalGenerator
                 var repositoryType = string.IsNullOrWhiteSpace(rootNamespace)
                     ? $"{entity.Name}Repository"
                     : $"global::{rootNamespace}.{entity.Name}Repository";
+                var safeRepositoryType = string.IsNullOrWhiteSpace(rootNamespace)
+                    ? $"{entity.Name}SafeRepository"
+                    : $"global::{rootNamespace}.{entity.Name}SafeRepository";
+                var customInterface = repos.FirstOrDefault(r =>
+                    r.EntityFullName == entity.FullName
+                );
+                bool customHasQueries = customInterface?.QueryMethods.Count > 0;
+                bool needsSafeRepository =
+                    !string.IsNullOrEmpty(entity.TenantColumn)
+                    || !string.IsNullOrEmpty(entity.SoftDeleteColumn)
+                    || entity.Properties.Any(property => property.IsConcurrencyCheck);
+                string defaultRepository = needsSafeRepository
+                    ? safeRepositoryType
+                    : repositoryType;
 
-                // Default IRepository<Entity, TId>
+                // Default IRepository<Entity, TId> is the safe adapter for entities with tenant/soft-delete/version
+                // guards. Plain entities keep the raw repository so Query/raw SQL remain available.
                 sb.AppendLine(
-                    $"        services.AddScoped<IRepository<{entity.FullName}, {pkType}>, {repositoryType}>();"
+                    $"        services.AddScoped<IRepository<{entity.FullName}, {pkType}>, {defaultRepository}>();"
                 );
 
-                // Typed AOT Repository
+                // Typed AOT Repository (enforces tenant, soft-delete and optimistic concurrency).
                 var typedRepoType = string.IsNullOrWhiteSpace(entity.Namespace)
                     ? $"{entity.Name}TypedRepository"
                     : $"{entity.Namespace}.{entity.Name}TypedRepository";
                 sb.AppendLine($"        services.AddScoped<{typedRepoType}>();");
+
+                // Raw repository stays registered for custom query interfaces that declare extra methods.
+                sb.AppendLine($"        services.AddScoped<{repositoryType}>();");
 
                 // Required by IMigrationContext.GetRepository so a code-first migration can build a repository bound to
                 // the migration connection/transaction.
@@ -3336,21 +3443,26 @@ public class DataGenerator : IIncrementalGenerator
 
                 if (entity.RepositoryInterfaceFullName is not null)
                 {
+                    string repositoryForInterface =
+                        customHasQueries || !needsSafeRepository
+                            ? repositoryType
+                            : safeRepositoryType;
                     sb.AppendLine(
-                        $"        services.AddScoped<{entity.RepositoryInterfaceFullName}, {repositoryType}>();"
+                        $"        services.AddScoped<{entity.RepositoryInterfaceFullName}, {repositoryForInterface}>();"
                     );
                 }
 
-                var customInterface = repos.FirstOrDefault(r =>
-                    r.EntityFullName == entity.FullName
-                );
                 if (
                     customInterface != null
                     && customInterface.InterfaceFullName != entity.RepositoryInterfaceFullName
                 )
                 {
+                    string repositoryForCustom =
+                        customHasQueries || !needsSafeRepository
+                            ? repositoryType
+                            : safeRepositoryType;
                     sb.AppendLine(
-                        $"        services.AddScoped<{customInterface.InterfaceFullName}, {repositoryType}>();"
+                        $"        services.AddScoped<{customInterface.InterfaceFullName}, {repositoryForCustom}>();"
                     );
                 }
             }

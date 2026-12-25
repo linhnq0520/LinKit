@@ -14,12 +14,12 @@
     between the two bundles is explained by a single word.
   -->
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <PackageId>LinKit.Engine.Microservice</PackageId>
-    <Version>4.1.1</Version>
+    <Version>4.2.0</Version>
     <Description>Bundle: installs the complete LinKit stack for a service (CQRS, endpoints, background jobs, data access, outbox/inbox, sagas, caching, resilience, tenancy, JSON and generated gRPC adapters) with one PackageReference. Contains no code of its own. Broker clients are intentionally not included.</Description>
     <PackageTags>linkit;bundle;microservice;grpc;cqrs;data;outbox;sagas;aot</PackageTags>
-    <PackageReleaseNotes>v4.1.1: tracks LinKit.Core 4.1.1, the patch that fixes [CqrsBehavior] targets declared as a base class of the request. No change to this bundle's own dependency list. v4.1.0: first release. Dependency bundle only - it adds no types of its own and exists so a service can install the whole LinKit stack in one reference. It is LinKit.Engine.Monolith plus LinKit.Grpc, and it ships the LINKITENGINE001 build guard, which warns when the bundle is mixed with individual LinKit packages because a direct reference overrides the version the bundle supplies. LinKit.Messaging.Kafka and LinKit.Messaging.RabbitMQ are deliberately excluded: add the one your service actually publishes to. Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
+    <PackageReleaseNotes>v4.2.0: tracks LinKit.Core 4.2.0. No change to this bundle's own dependency list. v4.1.1: tracks LinKit.Core 4.1.1, the patch that fixes [CqrsBehavior] targets declared as a base class of the request. No change to this bundle's own dependency list. v4.1.0: first release. Dependency bundle only - it adds no types of its own and exists so a service can install the whole LinKit stack in one reference. It is LinKit.Engine.Monolith plus LinKit.Grpc, and it ships the LINKITENGINE001 build guard, which warns when the bundle is mixed with individual LinKit packages because a direct reference overrides the version the bundle supplies. LinKit.Messaging.Kafka and LinKit.Messaging.RabbitMQ are deliberately excluded: add the one your service actually publishes to. Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

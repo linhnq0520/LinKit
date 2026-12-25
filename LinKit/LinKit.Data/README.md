@@ -89,6 +89,7 @@ PagedResult<ProductEntity> result = await repository.Query()
 
 - **Auto-Sync Schema (`AutoSyncSchema = true`)**: Automatically inspects database catalog and adds missing tables, columns, indexes, and composite indexes on startup (with robust case-insensitivity handling across catalogs such as Oracle and PostgreSQL). Catalog-query failures in `SchemaSynchronizer` now propagate instead of being silently ignored.
 - **Versioned Migrations (`[DataMigration]`)**: Idempotent, ordered data and schema migrations tracked in `__linkit_migrations`.
+- **Migration Status & Run Results**: `IMigrationRunner.GetStatusAsync()` returns every compiled migration with its applied state, timestamp and execution time from `__linkit_migrations`; `RunPendingAsync()` returns a `MigrationRunResult` with the applied count and updated status list (useful for admin screens and health checks).
 - **Cross-Instance Migration Lock**: `MigrationRunner` takes a database-level lock so concurrent application instances do not migrate simultaneously — `sp_getapplock` (SQL Server), `pg_advisory_lock` (PostgreSQL), `GET_LOCK` (MySQL). SQLite and Oracle do not take a cross-instance lock.
 - **Natural Version Ordering & Error Propagation**: Migration versions are ordered naturally (numeric segments compared as numbers, so `"v9"` runs before `"v10"`), and history-read errors are surfaced instead of swallowed.
 - **Escaped Identifiers & Compile-Time Safety**: All schema/DDL dialects escape identifiers and catalog-query literals (quote/backtick/bracket doubling). Table or column names containing quote or bracket characters are rejected at compile time by generator diagnostic **LNKDATA005** (error).
@@ -128,7 +129,9 @@ List<Item> items = await session.QuerySqlAsync(
     [new SqlArgument(type, null)],
     ct);
 
-// IRepository<TEntity, TKey> takes named parameters from a dictionary or a tuple sequence.
+// IRepository<TEntity, TKey> raw SQL is only available on the raw repository used for unguarded entities.
+// On a guarded entity the default IRepository is {Entity}SafeRepository and these methods throw; use
+// DataSession or the typed repository for tenant-safe raw SQL.
 int affected = await db.ItemRepository.ExecuteSqlAsync(
     "UPDATE items SET active = 1 WHERE group_id = @id",
     new Dictionary<string, object?> { ["id"] = groupId },
@@ -237,11 +240,13 @@ Repository conveniences exist so callers stop hand-writing N+1 loops:
 | `[DataMigration("20261025_01")]`                                                      | Class             | Declares an idempotent database migration.                                                                                              |
 
 > **Where the guards are enforced.** Tenant scoping, optimistic-concurrency checks and soft-delete filtering are
-> implemented by the typed repositories a `[DataContext]` exposes (`data.ProductEntity`), which build on
-> `Repository<TEntity, TKey>`. The `IRepository<TEntity, TKey>` that dependency injection resolves for a plain
-> `[Table]` entity is a minimal CRUD repository: it filters soft-deleted rows but does **not** evaluate
-> `[MultiTenant]`/`[TenantKey]` or `[ConcurrencyCheck]`/`[ConcurrencyToken]`. For a tenant-scoped or versioned entity,
-> resolve the generated `{Entity}TypedRepository` or the `[DataContext]` instead of `IRepository<TEntity, TKey>`.
+> implemented by `Repository<TEntity, TKey>` and the typed repositories a `[DataContext]` exposes (`data.ProductEntity`).
+> For an entity that declares `[MultiTenant]`, `[SoftDelete]` or `[ConcurrencyCheck]`, the generator registers a safe
+> `{Entity}SafeRepository` as the default `IRepository<TEntity, TKey>`: standard CRUD delegates to the typed repository,
+> while `Query()`, `Table`, `AsQueryable()` and raw-SQL methods throw `NotSupportedException` instead of silently
+> bypassing tenant/version guards. Resolve the typed repository for those escape hatches. A custom `[DataRepository]`
+> interface that declares extra query methods is still served by the raw repository; implement its tenant/version guards
+> explicitly.
 
 ---
 

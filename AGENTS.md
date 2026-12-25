@@ -20,5 +20,6 @@ Whenever you make changes to any feature, API, attribute, source generator behav
      - `LinKit.Tenancy` -> `tenancy.en.md` & `tenancy.vi.md`
      - `LinKit.Json` -> `json.en.md` & `json.vi.md`
      - General architecture or overview changes -> `overview.en.md`, `overview.vi.md`, `architecture.en.md`, `architecture.vi.md`, and `library.json` (plus `E:\Workspace\My\quoclinh-web\src\Host\QuocLinh.Web.Host\wwwroot\content\docs\libraries.json` when bumping versions).
+   - Git workflow, release/publish process or NuGet packaging changes -> `LinKit/PUBLISHING.md`, `docs/git-handbook-linkit.html`, and `publishing.en.md` / `publishing.vi.md`.
 3. Official documentation & release notes URL: `https://quoclinh.id.vn/docs/linkit` — ensure `<PackageProjectUrl>` and `<PackageReleaseNotes>` in `.csproj` files reference this URL when bumping package versions.
 

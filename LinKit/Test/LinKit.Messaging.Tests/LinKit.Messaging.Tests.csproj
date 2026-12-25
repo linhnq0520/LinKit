@@ -4,7 +4,7 @@
       The libraries ship for net8.0, net9.0 and net10.0, so the suite must run on all three: a behaviour difference
       behind an #if or an API-availability guard is invisible when only the newest target is exercised.
     -->
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>

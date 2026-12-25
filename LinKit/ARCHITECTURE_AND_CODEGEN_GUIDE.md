@@ -45,6 +45,7 @@ Ví dụ `Samples\MonolithSample\obj\Debug\net10.0\generated\` chứa `Cqrs.Medi
 | `LinKit.Resilience`                    | Retry/timeout/circuit breaker nhẹ                 | [`ResiliencePipeline.ExecuteAsync`](./LinKit.Resilience/ResiliencePipeline.cs#L47)                                                          | Polly (bản nhẹ, không phụ thuộc)                             |
 | `LinKit.Tenancy`                       | Mang `tenant id` xuyên async flow và message      | [`TenantAccessor`](./LinKit.Tenancy/Tenancy.cs#L29), header propagation                                                                     | Tự truyền tenant bằng tay                                    |
 | `LinKit.Sagas`                         | Giao dịch phân tán có bù trừ                      | [`SagaCoordinator.ExecuteStepAsync`](./LinKit.Sagas/Sagas.cs#L70) chạy 1 bước + compensation                                                | MassTransit saga (bản tối giản)                              |
+| `LinKit.AI`                            | Tích hợp LLM/agent không phụ thuộc provider        | [`IAiChatClient`](./LinKit.AI/Abstractions.cs), [`IAiAgent`](./LinKit.AI/Agent/AiAgent.cs), tool calling, embeddings, vector index, provider OpenAI-compatible + local offline | OpenAI SDK + tự viết agent loop/RAG                          |
 
 Nguyên tắc chung: **bạn tập trung nghiệp vụ (handler, entity, message), thư viện lo hạ tầng ở compile-time**; mỗi module độc lập, chỉ cài cái cần.
 
@@ -65,7 +66,8 @@ Application / Host
 ├── LinKit.Caching              In-memory cache provider and contract
 ├── LinKit.Resilience           Retry, timeout, circuit breaker
 ├── LinKit.Tenancy              Async-flow tenant context and message headers
-└── LinKit.Sagas                Saga step coordinator and repository contract
+├── LinKit.Sagas                Saga step coordinator and repository contract
+└── LinKit.AI                   Provider-agnostic chat/embeddings, tool-calling agent loop, vector index
 ```
 
 Các generator là thành phần build-time được đóng gói bên trong package runtime tương ứng; chúng không phải dependency runtime độc lập của ứng dụng. Runtime implementations thường dùng contract/interface để có thể thay thế bằng adapter của ứng dụng.
@@ -74,7 +76,7 @@ Các generator là thành phần build-time được đóng gói bên trong pack
 
 1. Chuyển một phần khám phá type và sinh boilerplate sang lúc compile.
 2. Giữ API tường minh và chia nhỏ theo module.
-3. Hỗ trợ .NET 8, .NET 9, .NET 10 ở các thư viện multi-target; test Native AOT hiện là ứng dụng smoke riêng trên .NET 10.
+3. Hỗ trợ .NET 8, .NET 9, .NET 10 và .NET 11 ở các thư viện multi-target; test Native AOT hiện là ứng dụng smoke riêng trên .NET 11.
 4. Không biến “có source generator” thành lời hứa rằng toàn bộ runtime không reflection, mọi provider AOT-safe, hay không có allocation.
 
 ## 2. Cấu trúc repository và quá trình build
@@ -97,11 +99,12 @@ Build solution thực hiện compile các library cho các target framework khai
 
 ### CI hiện có
 
-- Restore và Release build solution trên .NET 8/9/10.
+- Restore và Release build solution trên .NET 8/9/10/11.
 - Chạy test suite.
 - Kiểm tra package vulnerability.
-- Publish và chạy AOT smoke trên Linux x64/.NET 10; một số cảnh báo trimming/AOT được nâng thành lỗi.
+- Publish và chạy AOT smoke trên Linux x64/.NET 11; một số cảnh báo trimming/AOT được nâng thành lỗi.
 - Integration tests PostgreSQL, SQL Server, MySQL và Oracle chỉ chạy nếu truyền connection strings qua biến môi trường; CI hiện không khởi động các DB này.
+- Publish NuGet.org chạy bằng tag `v<version>` qua `.github/workflows/publish.yml`; hướng dẫn bảo trì ở [PUBLISHING.md](./PUBLISHING.md).
 
 ## 3.1 Generator pipeline overview
 
@@ -1645,15 +1648,15 @@ Saga API là cơ chế điều phối một bước và bù trừ bước lỗi,
 
 Cam kết nên hiểu theo từng đường chạy, không phải toàn bộ hệ sinh thái. Generator tạo call site và adapter C# ở compile time; CQRS dispatch được sinh theo type cụ thể; [`GrpcClientActivator<TClient>`](./LinKit.Grpc/GrpcClientActivator.cs#L9) được generator đăng ký delegate `new TClient(invoker)` qua module initializer. Các đường này tránh cần tìm type/constructor bằng reflection khi chạy. Ngược lại, [`DefaultGrpcClientFactory.GetClient<TClient>()`](./LinKit.Grpc/DefaultGrpcClientFactory.cs#L8) fallback qua `Activator.CreateInstance` khi không có activator; có `DynamicallyAccessedMembers(PublicConstructors)` để trimmer giữ constructor nhưng comment source vẫn đánh dấu fallback là không an toàn Native AOT. Header JSON overload không truyền [`JsonSerializerContext`](./LinKit.Data/DataServiceCollectionExtensions.cs#L41) dùng overload theo `Type`; hãy dùng overload context-aware và đăng ký metadata source-generated. `LinKit.Data`/generator còn các đường JSON fallback không source context. Query-expression translator chuyển tập expression được hỗ trợ thành AST/SQL mà không compile expression; closure member value vẫn được đọc bằng reflection. Vì vậy cần đọc đúng analyzer warning và chạy trên target runtime, không suy rộng từ việc thư viện có source generator.
 
-[`Test\LinKit.AotSmoke\LinKit.AotSmoke.csproj`](./Test/LinKit.AotSmoke/LinKit.AotSmoke.csproj) là app `net10.0`, `PublishAot=true`, bật `EnableTrimAnalyzer` và `EnableAotAnalyzer`, invariant globalization. Nó kiểm tra runtime thực tế sau publish: generated CQRS [`GreetQuery`](./Test/LinKit.AotSmoke/Program.cs#L145) dispatch, resilience retry thành công lần ba, cache [`GetOrCreateAsync`](./LinKit.Caching/CacheProvider.cs#L17), generated repository/data LINQ và typed JOIN/projection cùng `DbDataReader` mapping trên SQLite memory, SQL query, cancellation, soft-delete, durable outbox/inbox và JSON dùng `System.Text.Json` source-generated context. App in `AOT smoke OK` nếu pass. Project không tham chiếu/test gRPC generator, tenancy hoặc sagas, nên smoke test không chứng minh những module đó AOT-safe.
+[`Test\LinKit.AotSmoke\LinKit.AotSmoke.csproj`](./Test/LinKit.AotSmoke/LinKit.AotSmoke.csproj) là app `net11.0`, `PublishAot=true`, bật `EnableTrimAnalyzer` và `EnableAotAnalyzer`, invariant globalization. Nó kiểm tra runtime thực tế sau publish: generated CQRS [`GreetQuery`](./Test/LinKit.AotSmoke/Program.cs#L145) dispatch, resilience retry thành công lần ba, cache [`GetOrCreateAsync`](./LinKit.Caching/CacheProvider.cs#L17), generated repository/data LINQ và typed JOIN/projection cùng `DbDataReader` mapping trên SQLite memory, SQL query, cancellation, soft-delete, durable outbox/inbox và JSON dùng `System.Text.Json` source-generated context. App in `AOT smoke OK` nếu pass. Project không tham chiếu/test gRPC generator, tenancy hoặc sagas, nên smoke test không chứng minh những module đó AOT-safe.
 
-Workflow `.github\workflows\ci.yml` có job `build-test`: Ubuntu, cài .NET 8/9/10, restore solution, Release build với `-warnaserror:RS2002`, chạy test và liệt kê vulnerable packages kể cả transitive. Job `native-aot` cài .NET 10, publish smoke app `-c Release -r linux-x64 -o aot-out` với warning IL2026/IL2060/IL2091/IL3050 thành error, sau đó chạy binary. Đây là kiểm chứng Linux x64/net10 cho app đó, không phải cross-RID guarantee, không phải publish AOT toàn bộ sample, cũng không phải test AOT gRPC. Từng ứng dụng vẫn cần publish RID mục tiêu; xem warning linker/AOT và đảm bảo các type JSON, provider native, gRPC runtime của chính ứng dụng có đường tương thích.
+Workflow `.github\workflows\ci.yml` có job `build-test`: Ubuntu, cài .NET 8/9/10/11, restore solution, Release build với `-warnaserror:RS2002`, chạy test và liệt kê vulnerable packages kể cả transitive. Job `native-aot` cài .NET 11, publish smoke app `-c Release -r linux-x64 -o aot-out` với warning IL2026/IL2060/IL2091/IL3050 thành error, sau đó chạy binary. Đây là kiểm chứng Linux x64/net11 cho app đó, không phải cross-RID guarantee, không phải publish AOT toàn bộ sample, cũng không phải test AOT gRPC. Từng ứng dụng vẫn cần publish RID mục tiêu; xem warning linker/AOT và đảm bảo các type JSON, provider native, gRPC runtime của chính ứng dụng có đường tương thích.
 
 ## 7.7 Tổng quan test projects
 
 > Mã nguồn chính: [DatabaseProviderIntegrationTests.cs](./Test/LinKit.Messaging.Tests/DatabaseProviderIntegrationTests.cs) · [LinKit.Messaging.Tests.csproj](./Test/LinKit.Messaging.Tests/LinKit.Messaging.Tests.csproj) · [AdoNetOutboxStoreTests.cs](./Test/LinKit.Messaging.Tests/AdoNetOutboxStoreTests.cs) · [MessageJsonTests.cs](./Test/LinKit.Messaging.Tests/MessageJsonTests.cs) · [DataServiceCollectionExtensions.cs](./LinKit.Data/DataServiceCollectionExtensions.cs) · [OutboxPublisherServiceTests.cs](./Test/LinKit.Messaging.Tests/OutboxPublisherServiceTests.cs)
 
-[`Test\LinKit.Messaging.Tests\LinKit.Messaging.Tests.csproj`](./Test/LinKit.Messaging.Tests/LinKit.Messaging.Tests.csproj) là xUnit project `net10.0`, không pack. Các file hiện có:
+[`Test\LinKit.Messaging.Tests\LinKit.Messaging.Tests.csproj`](./Test/LinKit.Messaging.Tests/LinKit.Messaging.Tests.csproj) là xUnit project multi-target `net8.0`/`net9.0`/`net10.0`/`net11.0`, không pack. Các file hiện có:
 
 - [`AdoNetOutboxStoreTests.cs`](./Test/LinKit.Messaging.Tests/AdoNetOutboxStoreTests.cs): hai SQLite in-memory test kiểm tra outbox save/claim lease/backoff, transaction rollback, metadata headers, mark processed; inbox idempotency theo message + consumer và expiry.
 - [`DatabaseProviderIntegrationTests.cs`](./Test/LinKit.Messaging.Tests/DatabaseProviderIntegrationTests.cs): bốn test thật cho PostgreSQL, SQL Server, MySQL, Oracle. [`ProviderFactAttribute`](./Test/LinKit.Messaging.Tests/DatabaseProviderIntegrationTests.cs#L15) skip nếu environment variable connection string tương ứng rỗng. Mỗi test tạo dialect/connection factory thật, chạy ensure schema lặp lại, transaction rollback, save/claim/lease, retry scheduling, process và inbox behavior.
@@ -1743,6 +1746,8 @@ dotnet pack LinKit.Grpc\LinKit.Grpc.csproj -c Release
 ```
 
 Trước khi push, kiểm tra `.nupkg` có README, analyzer dưới `analyzers/dotnet/cs`, đúng PackageId/version/license/repository URL, dependency versions phù hợp và không phát hành sample/test artifact.
+
+Quy trình release đầy đủ (version trong `.csproj`, tag `v<version>`, workflow OIDC, publish thủ công, rollback/unlist) nằm ở [PUBLISHING.md](./PUBLISHING.md) và handbook [docs/git-handbook-linkit.html](../docs/git-handbook-linkit.html) mục 8b. Tóm tắt: version là nguồn sự thật trong project file, tag chỉ trigger `.github/workflows/publish.yml`, tag phải khớp version `LinKit.Core` đã pack, và `LinKit.Engine.*` phải bump cùng `LinKit.Core`.
 
 ## 9. Giới hạn hiện tại và thứ tự ưu tiên
 

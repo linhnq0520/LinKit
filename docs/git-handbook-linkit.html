@@ -492,6 +492,7 @@
       <a href="#git-tags">6. Git Tag là gì &amp; Tại sao bắt buộc?</a>
       <a href="#github-actions">7. GitHub Actions trong LinKit</a>
       <a href="#release-playbook">8. Playbook Release LinKit</a>
+      <a href="#nuget-publish">8b. Publish NuGet.org (CI + thủ công)</a>
 
       <div class="nav-group-label">Xử lý sự cố &amp; Tra cứu</div>
       <a href="#undo-rescue">9. Cứu nguy: Undo, Stash, Reset</a>
@@ -928,6 +929,165 @@ git push origin :refs/tags/v4.1.2</code></pre>
           </label>
         </li>
       </ul>
+
+      <div class="callout">
+        Chi tiết build/pack/verify, publish qua OIDC, push thủ công và rollback nằm ở
+        <a href="#nuget-publish">mục 8b — Publish NuGet.org</a>.
+      </div>
+    </section>
+
+    <!-- SECTION 8b -->
+    <section id="nuget-publish">
+      <h2>8b. Publish NuGet.org: CI tự động và thủ công</h2>
+      <p>
+        Tag chỉ là <strong>trigger</strong>; version thật nằm trong từng <code>.csproj</code>. Quy trình dưới đây dùng
+        đúng cấu trúc của LinKit: 14 gói runtime/bundle, generator nằm trong package runtime, và hai bundle
+        <code>LinKit.Engine.*</code> phải cùng version với <code>LinKit.Core</code>.
+      </p>
+
+      <div class="card">
+        <h4>1. Chuẩn bị máy local</h4>
+        <pre><code>dotnet --info
+dotnet nuget list source
+# nuget.org phải có trong source list
+dotnet nuget add source https://api.nuget.org/v3/index.json -n nuget.org</code></pre>
+        <p>
+          API key chỉ dùng cho publish thủ công. Không commit key vào repo; ưu tiên biến môi trường
+          <code>NUGET_API_KEY</code> hoặc user-secret. CI dùng <strong>Trusted Publishing/OIDC</strong> nên không cần
+          key tĩnh.
+        </p>
+      </div>
+
+      <div class="card">
+        <h4>2. Build, test và pack</h4>
+        <pre><code>dotnet restore LinKit/LinKit.sln
+
+dotnet build LinKit/LinKit.sln --no-restore -c Release `
+  -warnaserror:RS2002,RS2007,IL2026,IL2060,IL2067,IL2072,IL2075,IL2091,IL3050
+
+dotnet test LinKit/LinKit.sln --no-build -c Release
+
+# Xóa output cũ để không push nhầm package stale
+rm -rf artifacts/packages
+dotnet pack LinKit/LinKit.sln -c Release -o artifacts/packages
+
+ls artifacts/packages</code></pre>
+        <p>Mỗi gói phải có <code>.nupkg</code>, <code>.snupkg</code>, README, XML docs và generator trong <code>analyzers/dotnet/cs/</code> (nếu có). Kiểm tra:</p>
+        <pre><code>unzip -l artifacts/packages/LinKit.Core.4.1.2.nupkg
+unzip -p artifacts/packages/LinKit.Core.4.1.2.nupkg '*.nuspec'</code></pre>
+      </div>
+
+      <div class="card">
+        <h4>3. Kiểm tra local trước khi push</h4>
+        <pre><code>dotnet new console -n LinKit.PackageSmoke -o .tmp-package-smoke
+cd .tmp-package-smoke
+dotnet add package LinKit.Core --version 4.1.2 --source ../artifacts/packages
+dotnet build -c Release
+cd ..
+rm -rf .tmp-package-smoke</code></pre>
+        <p>
+          Với package có dependency nội bộ, thêm source <code>artifacts/packages</code> để NuGet resolve đủ các gói
+          cùng version trong một lần test.
+        </p>
+      </div>
+
+      <div class="card">
+        <h4>4. Version và tag</h4>
+        <ul>
+          <li>Version là <strong>nguồn sự thật</strong> trong <code>.csproj</code>; tag chỉ kích hoạt workflow.</li>
+          <li>Các package runtime version độc lập; <code>LinKit.Engine.Monolith</code> và <code>LinKit.Engine.Microservice</code> phải bump cùng <code>LinKit.Core</code>.</li>
+          <li>Tag phải khớp <code>LinKit.Core.{version}.nupkg</code>; workflow publish sẽ fail nếu lệch.</li>
+          <li>Không tái sử dụng version đã publish. NuGet không cho ghi đè; chỉ có thể unlist.</li>
+        </ul>
+        <pre><code># Ví dụ release 4.1.2
+git status --short
+git add -A
+git commit -m "chore(release): prepare v4.1.2"
+git push origin main
+
+git tag -a v4.1.2 -m "Release v4.1.2"
+git push origin v4.1.2</code></pre>
+      </div>
+
+      <div class="card">
+        <h4>5. CI publish (khuyến nghị)</h4>
+        <p>
+          Workflow <code>.github/workflows/publish.yml</code> chạy khi push tag <code>v*.*.*</code> hoặc
+          <code>workflow_dispatch</code>. Nó restore/build/test/pack, verify tag khớp Core, verify từng version không
+          lùi so với nuget.org, upload artifact, lấy API key tạm qua <code>NuGet/login@v1</code> (OIDC) rồi push
+          <code>.nupkg</code>/<code>.snupkg</code> với <code>--skip-duplicate</code>.
+        </p>
+        <pre><code># Kiểm tra dry-run trước khi tag thật
+gh workflow run publish.yml -f dry_run=true
+gh run watch
+
+# Release thật
+git tag -a v4.1.2 -m "Release v4.1.2"
+git push origin v4.1.2
+gh run watch</code></pre>
+        <p>Cấu hình một lần trên GitHub:</p>
+        <ul>
+          <li>Environment <code>Production</code> có required reviewers.</li>
+          <li>Repository variable <code>NUGET_USER</code> (ví dụ <code>quoclinh</code>).</li>
+          <li>Workflow permissions: <code>contents: write</code>, <code>id-token: write</code>.</li>
+          <li>Không tạo secret API key tĩnh nếu dùng Trusted Publishing.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h4>6. Push thủ công (khi CI không dùng được)</h4>
+        <pre><code>$env:NUGET_API_KEY = "..."   # PowerShell; không commit key
+
+Get-ChildItem artifacts/packages/*.nupkg | ForEach-Object {
+  dotnet nuget push $_.FullName `
+    --api-key $env:NUGET_API_KEY `
+    --source https://api.nuget.org/v3/index.json `
+    --skip-duplicate
+}
+
+Get-ChildItem artifacts/packages/*.snupkg | ForEach-Object {
+  dotnet nuget push $_.FullName `
+    --api-key $env:NUGET_API_KEY `
+    --source https://api.nuget.org/v3/index.json `
+    --skip-duplicate
+}</code></pre>
+        <div class="callout warn">
+          <strong>Thứ tự:</strong> push <code>.nupkg</code> trước, <code>.snupkg</code> sau. Nếu một gói đã có version
+          trên nuget.org, <code>--skip-duplicate</code> giúp release chạy lại mà không fail toàn bộ.
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>7. Troubleshooting thường gặp</h4>
+        <table>
+          <thead><tr><th>Lỗi / triệu chứng</th><th>Nguyên nhân</th><th>Cách xử lý</th></tr></thead>
+          <tbody>
+            <tr><td><code>403 Forbidden</code></td><td>API key sai/hết hạn/không có quyền push package</td><td>Tạo key mới với scope <code>Push new packages and package versions</code>; kiểm tra đúng tài khoản.</td></tr>
+            <tr><td><code>409 Conflict</code></td><td>Version đã tồn tại</td><td>Bump version; không ghi đè. Dùng <code>--skip-duplicate</code> khi retry.</td></tr>
+            <tr><td><code>NU1605</code> khi cài bundle</td><td>Trộn bundle và package lẻ khác version</td><td>Chọn một cách: bundle hoặc các package lẻ cùng release line.</td></tr>
+            <tr><td>Workflow fail “tag does not match”</td><td>Tag khác version <code>LinKit.Core</code></td><td>Sửa tag hoặc bump Core rồi build/pack lại.</td></tr>
+            <tr><td>Thiếu README/analyzer trong package</td><td><code>Pack</code> metadata sai</td><td>Chạy <code>dotnet pack</code> sau build sạch; kiểm tra <code>.nupkg</code> bằng <code>unzip -l</code>.</td></tr>
+            <tr><td>Symbol không có trên nuget.org</td><td>Chưa push <code>.snupkg</code></td><td>Push symbol package cùng API key.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h4>8. Unlist / rollback</h4>
+        <p>
+          NuGet.org không cho xóa/ghi đè package đã publish sau thời gian ngắn. Cách an toàn là <strong>unlist</strong>
+          version lỗi để không ai cài mới, sau đó publish version vá tiếp theo. Không sửa lịch sử tag đã release.
+        </p>
+        <pre><code># Unlist trên nuget.org (UI hoặc CLI nếu được hỗ trợ)
+dotnet nuget delete LinKit.Core 4.1.2 --source https://api.nuget.org/v3/index.json --non-interactive</code></pre>
+        <p>Luôn ghi rõ lý do unlist trong GitHub Release/CHANGELOG và phát hành version tiếp theo.</p>
+      </div>
+
+      <div class="callout">
+        <strong>Liên kết:</strong> hướng dẫn markdown đầy đủ nằm tại
+        <code>LinKit/PUBLISHING.md</code>; workflow thật nằm tại
+        <code>.github/workflows/publish.yml</code> và <code>.github/workflows/ci.yml</code>.
+      </div>
     </section>
 
     <!-- SECTION 9 -->

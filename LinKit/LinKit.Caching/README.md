@@ -120,5 +120,5 @@ MIT. See the [repository license](https://github.com/linhnq0520/LinKit/blob/main
 
 ### Cluster and connection health
 
-- `LinKitRedisOptions.ClusterMode` follows `MOVED`/`ASK` redirects (single-key commands). When disabled, a redirect is reported as a configuration error instead of taking the cache down.
+- `LinKitRedisOptions.ClusterMode` follows `MOVED`/`ASK` redirects for single-key commands, uses a separate connection pool per node and keeps the ASK state local to one command. When disabled, a redirect is reported as a configuration error instead of taking the cache down. Cluster mode requires `Database = 0`; multi-key `MSET`/prefix scans still need hash tags or a cluster-aware proxy.
 - `IdlePingAfter` (default 30 s) validates an idle pooled connection with `PING` before reuse; `PingTimeout` bounds that check.

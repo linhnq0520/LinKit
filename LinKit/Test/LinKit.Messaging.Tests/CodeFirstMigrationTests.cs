@@ -22,6 +22,53 @@ public sealed class CodeFirstMigrationTests
         """;
 
     [Fact]
+    public async Task GeneratedSafeRepositoryEnforcesTenantAndConcurrencyForTheDefaultInterface()
+    {
+        string connectionString =
+            $"Data Source=safe-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var anchor = new SqliteConnection(connectionString);
+        await anchor.OpenAsync();
+        await using (var command = anchor.CreateCommand())
+        {
+            command.CommandText = Schema;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var tenantA = new DataSession(
+            () => new SqliteConnection(connectionString),
+            new SqlDialect(DatabaseKind.Sqlite),
+            tenantId: "tenant-a"
+        );
+        await using var tenantB = new DataSession(
+            () => new SqliteConnection(connectionString),
+            new SqlDialect(DatabaseKind.Sqlite),
+            tenantId: "tenant-b"
+        );
+
+        var widgetA = new TenantWidget { Id = Guid.NewGuid(), Name = "A" };
+        var widgetB = new TenantWidget { Id = Guid.NewGuid(), Name = "B" };
+        await new TenantWidgetTypedRepository(tenantA).InsertAsync(widgetA);
+        await new TenantWidgetTypedRepository(tenantB).InsertAsync(widgetB);
+
+        var safe = new TenantWidgetSafeRepository(new TenantWidgetTypedRepository(tenantA));
+        Assert.NotNull(await safe.GetByIdAsync(widgetA.Id));
+        Assert.Null(await safe.GetByIdAsync(widgetB.Id));
+        Assert.Single(await safe.ListAsync());
+
+        // Escape hatches intentionally throw rather than silently bypassing tenant predicates.
+        Assert.Throws<NotSupportedException>(() => safe.Query());
+
+        TenantWidget? loaded = await safe.GetByIdAsync(widgetA.Id);
+        Assert.NotNull(loaded);
+        loaded!.Name = "A2";
+        await safe.UpdateAsync(loaded);
+
+        loaded.Version = 1;
+        loaded.Name = "stale";
+        await Assert.ThrowsAsync<DataConcurrencyException>(() => safe.UpdateAsync(loaded));
+    }
+
+    [Fact]
     public async Task GetMigrationRepositoryJoinsTheMigrationTransactionAndTenant()
     {
         string connectionString =

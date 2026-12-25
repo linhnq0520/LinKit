@@ -8,7 +8,7 @@ The current best-practice assessment (architecture, AOT, async, DI, security, pe
 
 ## Supported targets
 
-Runtime libraries target .NET 8, .NET 9, and .NET 10 unless a package/project states otherwise. The Roslyn generators target `netstandard2.0`. The Native AOT smoke application currently targets .NET 10; it does not certify every package, provider, operating system, or application composition.
+Runtime libraries target .NET 8, .NET 9, .NET 10, and .NET 11 unless a package/project states otherwise. The Roslyn generators target `netstandard2.0`. The Native AOT smoke application currently targets .NET 11; it does not certify every package, provider, operating system, or application composition.
 
 ## Choose packages
 
@@ -43,6 +43,7 @@ Everything else in this repository is installed per package:
 | `LinKit.Resilience`          | Explicit retry, timeout, and circuit-breaker pipeline.                             | [Resilience README](./LinKit.Resilience/README.md)            |
 | `LinKit.Tenancy`             | Async-flow tenant context and explicit message-header helpers.                     | [Tenancy README](./LinKit.Tenancy/README.md)                  |
 | `LinKit.Sagas`               | Saga step coordination and repository abstraction.                                 | [Sagas README](./LinKit.Sagas/README.md)                      |
+| `LinKit.AI`                  | Provider-agnostic AI gateway, tool-calling agent loop, embeddings and vector index. | [AI README](./LinKit.AI/README.md)                           |
 | `LinKit.Engine.Monolith`     | Bundle: the nine in-process packages above, without `LinKit.Grpc` or a broker.     | [Monolith bundle](./LinKit.Engine.Monolith/README.md)         |
 | `LinKit.Engine.Microservice` | Bundle: `LinKit.Engine.Monolith` plus `LinKit.Grpc`.                               | [Microservice bundle](./LinKit.Engine.Microservice/README.md) |
 
@@ -99,6 +100,7 @@ Packages follow independent semantic versions. Current project versions are:
 | `LinKit.Outbox`          |   2.1.1 | `LinKit.Outbox.Data`         |   2.0.1 |
 | `LinKit.Caching`         |   1.5.1 | `LinKit.Resilience`          |   1.3.1 |
 | `LinKit.Tenancy`         |   2.0.1 | `LinKit.Sagas`               |   2.0.1 |
+| `LinKit.AI`              |   1.0.0 |                              |         |
 | `LinKit.Engine.Monolith` |   4.1.1 | `LinKit.Engine.Microservice` |   4.1.1 |
 
 `LinKit.Engine.Monolith` and `LinKit.Engine.Microservice` are the only packages that do not version independently: both track the `LinKit.Core` version in the same commit, so a bundle version names exactly one release line.
@@ -117,12 +119,24 @@ dotnet test Test\LinKit.Messaging.Tests\LinKit.Messaging.Tests.csproj -c Release
 
 SQLite integration coverage runs in the regular test suite. Additional ADO.NET provider integration tests run when their connection-string environment variables are set; see [Outbox.Data testing instructions](./LinKit.Outbox.Data/README.md).
 
-Publish/run the .NET 10 AOT smoke app for the target RID:
+Publish/run the .NET 11 AOT smoke app for the target RID:
 
 ```powershell
 dotnet publish Test\LinKit.AotSmoke\LinKit.AotSmoke.csproj -c Release -r win-x64 -warnaserror:IL2026,IL2060,IL2091,IL3050
-.\Test\LinKit.AotSmoke\bin\Release\net10.0\win-x64\publish\LinKit.AotSmoke.exe
+.\Test\LinKit.AotSmoke\bin\Release\net11.0\win-x64\publish\LinKit.AotSmoke.exe
 ```
+
+## Publish packages to NuGet.org
+
+Versioning, the full release gate, package inspection, CI publishing through OIDC and the manual `dotnet nuget push`
+fallback are documented in:
+
+- [PUBLISHING.md](./PUBLISHING.md) — maintainer guide (Git workflow, version rules, pack, publish, rollback).
+- [docs/git-handbook-linkit.html](../docs/git-handbook-linkit.html) — interactive handbook; section 8b covers
+  NuGet.org publishing end to end.
+
+Short version: versions live in the `.csproj` files, pushing an annotated `v<version>` tag triggers
+`.github/workflows/publish.yml`, and the tag must match the packed `LinKit.Core` version.
 
 ## Native AOT and delivery guarantees
 

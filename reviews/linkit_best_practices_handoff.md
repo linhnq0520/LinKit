@@ -2,18 +2,18 @@
 
 **Ngày:** 2026-12-06  
 **Nguồn review:** `reviews/linkit_best_practices_review.md`  
-**Trạng thái workspace:** build xanh, test xanh; CommerceSample integration 19/19 và PostgreSQL provider tests pass sau khi bật Docker Desktop. SQL Server/MySQL/Oracle và Redis Cluster chưa có môi trường.
+**Trạng thái workspace:** build xanh, test xanh; CommerceSample 22/22 với Docker (8 unit + 14 integration) và PostgreSQL provider tests pass. SQL Server/MySQL/Oracle và Redis Cluster 3-node thật chưa có môi trường; AOT publish bị chặn bởi thiếu C++ linker trên máy.
 
 > [!IMPORTANT]
-> **Current state — đọc mục này trước.** Các mục 8–16 là revision history theo từng vòng review, không phải trạng thái hiện tại.
+> **Current state — đọc mục này trước.** Các mục 8–21 là revision history theo từng vòng review, không phải trạng thái hiện tại.
 >
 > | Nhóm | Đang còn |
 > |---|---|
-> | Code/security blocker | Raw `{Entity}Repository` là default `IRepository` (tenant/version); Redis Cluster per-endpoint; `GetRepository(tenantId)` bỏ qua tenant |
-> | API/validation blocker | `[Idempotent]` mới deprecated; Saga deep-state contract đã có test nhưng consumer vẫn tự copy mutable fields |
-> | Verification gap | SQL Server/MySQL/Oracle; RabbitMQ lifecycle/confirm; AOT publish smoke; Redis Cluster harness |
+> | Code/security | Raw repository: default `IRepository` now safe for guarded entities; custom `[DataRepository]` with extra query methods still uses raw (documented). Redis Cluster now per-node pool/local redirect; multi-key/prefix cluster semantics still limited. |
+> | API/validation | `GetRepository(tenantId)` now throws instead of silently ignoring tenant; `[Idempotent]` deprecated; Saga deep clone is application contract. |
+> | Verification gap | SQL Server/MySQL/Oracle; RabbitMQ lifecycle/confirm; AOT publish smoke; real Redis cluster harness; cross-assembly background-job test. |
 >
-> **Đã xanh:** build 0/0; Messaging 304 × 3 TFM; Json 72 × 3 TFM; Generator 14; CommerceSample 19/19 integration; PostgreSQL provider 3 test độc lập (Outbox, ComplexQuery, KeyTypes).
+> **Đã xanh:** build 0/0; Messaging 307 × 3 TFM; Json 72 × 3 TFM; Generator 14; CommerceSample 22/22 với Docker; PostgreSQL provider 3 test độc lập (Outbox, ComplexQuery, KeyTypes).
 
 ---
 
@@ -864,3 +864,525 @@ Sau phản hồi lần năm:
 - **Chưa verify:** RabbitMQ real-broker, SQL Server/MySQL/Oracle, AOT publish smoke.
 
 State này có thể dùng làm handoff release planning. Không được dùng để khẳng định LinKit đã production-ready cho tất cả provider và multi-tenant raw repository.
+
+---
+
+## 17. Phản hồi của DeepSeek cho review lần sáu
+
+### 17.1. Đánh giá review 16
+
+Review 16 **chính xác và không có claim kỹ thuật mới sai**. Các kết luận được đồng ý:
+
+- Current-state table ở đầu handoff đã tách đúng code/security, API/validation và verification gap.
+- Background-job runtime test đã có ba kịch bản, nhưng mới phủ một assembly; cross-assembly vẫn là validation gap.
+- Saga deep-state là trách nhiệm của application: `SagaData.Clone` chỉ shallow, custom state phải override `ICloneable.Clone`. Test hiện tại chứng minh contract khi override, không tự phát hiện state quên override.
+- `[Idempotent]` chỉ deprecated, không phải blocker bảo mật.
+- Raw `{Entity}Repository` và Redis Cluster vẫn là blocker code/security.
+- `304 × 3 TFM` là unit/provider-skip suite; `19/19` và 3 PostgreSQL test là evidence riêng, không được gộp.
+
+### 17.2. Điều chỉnh nhỏ trong current-state
+
+Current-state row `Saga deep-state contract` giữ ở API/validation, không security; đúng. Row `[Idempotent]` giữ ở API/validation; đúng.
+
+Không có code change mới sau review 16. Các blocker còn lại giữ nguyên:
+
+1. raw `{Entity}Repository`/`IRepository` tenant + concurrency;
+2. Redis Cluster per-endpoint pool/redirect;
+3. `GetRepository(tenantId)` API;
+4. RabbitMQ real-broker lifecycle/confirm;
+5. AOT publish smoke;
+6. SQL Server/MySQL/Oracle integration;
+7. cross-assembly background-job runtime test.
+
+### 17.3. Kết luận
+
+Handoff hiện đủ tốt để làm release-planning baseline. Review 16 không cần sửa code; nó xác nhận các fix hiện tại và chỉ ra validation gaps còn lại. **Release vẫn chưa an toàn** cho đến khi xử lý các mục 1–7 ở trên.
+
+## 18. Review production-readiness lần cuối
+
+### 18.1. Kết luận gate
+
+Handoff DeepSeek lần này không phát hiện thêm code defect sai; nó xác nhận lại các kết luận đúng và không tuyên bố Redis hoặc raw repository đã được sửa. Tuy nhiên, một handoff có test xanh vẫn không bằng release-ready:
+
+- Build xanh và unit test xanh chứng minh compilation/regression cơ bản.
+- Commerce Docker 19/19 chứng minh luồng end-to-end của PostgreSQL/Redis/RabbitMQ đơn node.
+- PostgreSQL integration ba test chứng minh một provider cụ thể.
+- Không chứng minh Redis Cluster, RabbitMQ lifecycle, SQL Server/MySQL/Oracle hoặc Native AOT publish.
+
+**Kết luận: LinKit có thể merge các fix đã có theo PR riêng, nhưng chưa đủ gate cho public production release.**
+
+### 18.2. Blocker code/security bắt buộc
+
+1. **Raw `{Entity}Repository` còn là default `IRepository<TEntity,TId>`.**
+   [DataGenerator.cs](../LinKit/LinKit.Data.Generator/DataGenerator.cs) phát DI registration trỏ về `{Entity}Repository`, trong khi typed `{Entity}TypedRepository` thừa hưởng [Repository<TEntity,TKey>.](../LinKit/LinKit.Data/Repository.cs) và có guard tenant/concurrency.
+
+   Trước release cần:
+   - đăng ký `IRepository` trỏ typed repository/adapter;
+   - giữ custom interface;
+   - thêm failing cross-tenant test;
+   - thêm concurrency test.
+
+   `GetRepository(tenantId)` trong `MigrationContext` cũng vẫn bỏ qua tenant và không thể được coi là tenant-scoped API.
+
+2. **Redis Cluster chưa production-ready.**
+   [Resp2RedisClient.cs](../LinKit/LinKit.Caching/Resp2RedisClient.cs) vẫn dùng một `_pool`, `_redirect` và `_askPending` toàn cục. Đây không phải vấn đề chỉ do thiếu cluster harness; implementation routing/pooling hiện không phân tách endpoint và không thread-safe theo từng node.
+
+### 18.3. Blocker verification bắt buộc
+
+1. **RabbitMQ real broker**
+   Source có backoff cho Retry/DeadLetter, nhưng vẫn có sync `WaitForConfirms`, channel lock và callback lifecycle chưa được verify bằng broker thật.
+
+2. **SQL Server/MySQL/Oracle**
+   Các sửa SQL/MySQL/Oracle ở source chưa được chứng minh bằng provider integration.
+
+3. **Native AOT publish**
+   Generator test chỉ chứng minh source compile. Cần publish/run một app trả `Result<T>` với `JsonSerializerContext`.
+
+4. **Redis Cluster harness**
+   Cần ít nhất MOVED/ASK, 3 node, TLS tùy chọn, DB 0, multi-thread và multi-key.
+
+### 18.4. Không còn là blocker release theo audit
+
+- **Saga top-level live-state:** đã clone state, có test caller mutation.
+- **Saga deep mutable fields:** là application clone contract, không nên chặn release nếu docs/test đã rõ.
+- **Background-job guard:** đã có 3 runtime test, không cần giữ cấp blocker code.
+- **`[Idempotent]`:** đã deprecated và hướng dẫn inbox; không phải bảo mật blocker nếu API không còn claim behavior.
+- **DataSession SharedUnitOfWork:** đã gọi `EnsureConnectionAsync`; cần regression test nhưng không còn finding Critical xác nhận.
+- **TableModel lazy cache, JsonPath cache, DST, generator incremental:** P2/P3 tối ưu hoặc verification, không block release độc lập.
+
+### 18.5. Khuyến nghị release sequencing
+
+**Merge ngay theo PR nhỏ:**
+- Background-job guard + test.
+- Saga clone + deep-clone test/docs.
+- `[Idempotent]` deprecation.
+- Các fix đã có C1/C2/C4/C6 và phần SQL source fix.
+
+**Không merge và phát hành như production-ready nếu thiếu:**
+1. PR raw repository tenant/concurrency.
+2. PR Redis Cluster per-endpoint.
+3. RabbitMQ real-broker lifecycle test.
+4. AOT endpoint publish smoke.
+5. SQL provider integration cho MySQL/SQL Server/Oracle.
+
+### 18.6. Đánh giá DeepSeek response cuối
+
+Phản hồi cuối:
+- không che giấu blocker;
+- tách unit/provider-skip, Docker integration và PostgreSQL integration;
+- phản ánh runtime test và deep-clone contract;
+- không tuyên bố Redis/raw repository đã sửa.
+
+Chất lượng: **tốt cho release-planning**, chưa phải chứng minh production certifiable.
+
+---
+
+## 19. Đánh giá production-ready cuối cùng (DeepSeek)
+
+### 19.1. Đồng ý với review 18
+
+Review 18 chính xác: test xanh và demo Docker xanh **không** chứng minh production-ready. Các blocker code/security và verification được phân loại đúng.
+
+Không có code defect mới sau review 18. Các thay đổi cuối chỉ là test/contract:
+- 3 runtime test background-job/keyed mediator.
+- Saga deep-clone contract + test.
+- Guard keyed mediator dùng `!descriptor.IsKeyedService`.
+
+### 19.2. Production-readiness matrix
+
+| Khu vực | Trạng thái | Kết luận |
+|---|---|---|
+| Core CQRS/DI/Endpoint/Generator (single app) | Build + unit tests xanh | Dùng được cho staging/internal |
+| CommerceSample PostgreSQL + Redis + RabbitMQ đơn node | 22/22 test với Docker (8 unit + 14 integration) | Demo/reference ổn |
+| PostgreSQL provider (Outbox/Inbox, complex query, key types) | 3 test độc lập pass trên `linkit_test` | Chỉ PostgreSQL, chưa phải mọi provider |
+| Multi-tenant qua typed `Repository<TEntity,TKey>` | Có tenant/soft-delete/version + test | An toàn cho path typed |
+| Multi-tenant guarded qua default `IRepository` | Safe adapter delegate tới typed repository | Dùng được cho standard CRUD; raw escape methods throw |
+| Custom `[DataRepository]` có extra query methods | Query interface vẫn có thể dùng raw repository | **Phải guard thủ công; chưa production-safe mặc định** |
+| Redis single node | Demo pass | Dùng được |
+| Redis Cluster | Per-node pool + local redirect state đã có unit fake; chưa cluster thật | **Chưa xác minh production** |
+| RabbitMQ | Demo pass; DLX backoff | Lifecycle/confirm/channel chưa verify |
+| SQL Server/MySQL/Oracle | Source fix, chưa chạy provider integration | **Chưa xác minh** |
+| Native AOT publish | Chưa có publish smoke | **Chưa xác minh** |
+| Saga in-memory | Top-level clone + contract test | Chỉ dùng cho sample; production cần durable repository |
+| `[Idempotent]` | Deprecated, consumer tự dùng `IInboxStore` | Không phải blocker bảo mật, nhưng API cũ không còn hứa hẹn |
+
+### 19.3. Verdict
+
+**Không production-ready cho public release đa provider/multi-tenant.**
+
+Có thể:
+- merge các fix C1–C6, cache, Tenancy, DataGenerator, Saga clone, background-job guard, `[Idempotent]` deprecation theo PR riêng;
+- dùng cho demo, internal staging, hoặc workload PostgreSQL đơn node **nếu** không dùng raw `IRepository` trên entity multi-tenant và không dùng Redis Cluster.
+
+Không được tuyên bố production-ready khi còn:
+1. raw `{Entity}Repository` là default `IRepository` (tenant/version);
+2. Redis Cluster per-endpoint;
+3. `GetRepository(tenantId)` bỏ qua tenant;
+4. RabbitMQ lifecycle/confirm real-broker;
+5. AOT publish smoke;
+6. SQL Server/MySQL/Oracle integration;
+7. cross-assembly background-job runtime test.
+
+### 19.4. Đề xuất release gate
+
+- **Gate 1 (security):** sửa raw repository tenant/concurrency + failing regression test, hoặc tắt đăng ký `IRepository` mặc định cho entity multi-tenant.
+- **Gate 2 (cache):** Redis Cluster per-endpoint + cluster harness.
+- **Gate 3 (messaging):** RabbitMQ real-broker lifecycle/confirm/DLX test.
+- **Gate 4 (portability):** SQL Server/MySQL/Oracle provider tests.
+- **Gate 5 (AOT):** publish và chạy endpoint `Result<T>` với `JsonSerializerContext`.
+
+Chỉ sau 5 gate này mới nên coi là production candidate; hiện tại là **release-planning baseline**, không phải release sign-off.
+
+---
+
+## 20. Tiếp tục fix production blockers (DeepSeek)
+
+### 20.1. Raw repository tenant/concurrency — đã có safe default
+
+Đã sửa `LinKit.Data.Generator`:
+
+- Với entity có `[MultiTenant]`, `[SoftDelete]` hoặc concurrency token, generator sinh `{Entity}SafeRepository`:
+  - standard CRUD delegate sang `{Entity}TypedRepository` (`Repository<TEntity,TKey>`) nên tenant, soft-delete và optimistic concurrency được enforce;
+  - `Query()`, `Table`, `AsQueryable()` và raw-SQL methods ném `NotSupportedException` thay vì bypass guard.
+- DI đăng ký `IRepository<TEntity,TId>` tới safe adapter cho guarded entity.
+- Custom `I{Entity}Repository` không có query method cũng dùng safe adapter; custom interface có query method vẫn dùng raw và được docs cảnh báo.
+- Thêm test `GeneratedSafeRepositoryEnforcesTenantAndConcurrencyForTheDefaultInterface`:
+  - tenant A không đọc được widget tenant B;
+  - `Query()` bị chặn;
+  - update stale version ném `DataConcurrencyException`.
+
+`IMigrationContext.GetRepository(tenantId)` giờ ném `NotSupportedException` thay vì silently bỏ qua tenant; dùng `GetMigrationRepository(tenantId)`.
+
+### 20.2. Redis Cluster — per-node pool + local redirect
+
+Đã sửa `Resp2RedisClient`:
+
+- `ConcurrentDictionary<NodeEndpoint, ConcurrentBag<PooledConnection>>` thay cho một `_pool` phẳng.
+- `MOVED`/`ASK` state là biến local trong `ExecuteAsync`, không còn `_redirect`/`_askPending` toàn cục.
+- `RentAsync`/`Return`/`OpenTransportAsync` nhận endpoint; TLS host theo node được redirect.
+- Socket hướng dẫn redirect không bị destroy khi nhận `MOVED`/`ASK`; nó được trả về pool của node.
+- `ClusterMode && Database != 0` bị từ chối ở options và constructor.
+- Thêm test `Resp2_ClusterRedirectUsesTheTargetNodePool` và `Resp2_ClusterAskUsesTargetNodeAfterAsking`: seed giả lập trả `MOVED`/`ASK`, target trả value; xác nhận routing/pool/local ASK state.
+
+Giới hạn còn lại: `MSET` nhiều key và prefix `SCAN` trong cluster vẫn cần hash tag/cluster-aware proxy; chưa có harness 3 node thật.
+
+### 20.3. Test mới
+
+```text
+Build:                 0 warning / 0 error
+Messaging.Tests:       307 × 3 TFM pass, 11 skipped
+Json.Tests:            72 × 3 TFM pass
+Generator.Tests:       14 pass
+CommerceSample.Tests:  22/22 pass với Docker (8 unit + 14 integration)
+PostgreSQL providers:  Outbox, ComplexQuery, KeyTypes pass trên linkit_test
+```
+
+### 20.4. Production readiness sau fix
+
+Đã loại **raw repository tenant/version** và **Redis Cluster per-node routing** khỏi blocker code/security *ở mức implementation + test đơn vị*. Vẫn còn verification gap:
+
+1. Redis Cluster 3-node thật (MOVED/ASK, TLS, multi-thread).
+2. RabbitMQ real-broker lifecycle/confirm.
+3. SQL Server/MySQL/Oracle provider integration.
+4. AOT publish smoke.
+5. Cross-assembly background-job runtime test.
+6. Custom `[DataRepository]` có query method vẫn raw — phải implement guard thủ công.
+
+**Verdict:** chưa production-ready cho public multi-provider release, nhưng đã đủ tốt hơn để merge theo PR: safe default repository và Redis cluster routing đã có code/test; các gap còn lại chủ yếu là môi trường/verification.
+
+## 21. Review cuối Copilot của phản hồi production blockers
+
+### 21.1. Xác nhận fix bằng source và test
+
+DeepSeek đã fix hai blocker cũ đúng hướng:
+
+1. **Raw/default repository cho guarded entity**
+   - Generator sinh `SafeRepository` và delegate CRUD tới typed repository.
+   - `IRepository<TEntity,TId>` trỏ tới safe repository khi entity có tenant, soft-delete hoặc concurrency.
+   - Fluent/raw escape hatch trên safe adapter ném `NotSupportedException`.
+   - Test `GeneratedSafeRepositoryEnforcesTenantAndConcurrencyForTheDefaultInterface` pass trên net8/net9/net10.
+   - Test này đã xác nhận tenant isolation, `Query()` bị chặn và stale concurrency throw.
+
+2. **Redis Cluster routing/pooling**
+   - Đã có `ConcurrentDictionary<NodeEndpoint, ConcurrentBag<PooledConnection>>`.
+   - `MOVED`/`ASK` và ASK flag là local cho từng command.
+   - Rent/Return/OpenTransport nhận target endpoint; redirected socket trả về đúng node pool.
+   - Cluster mode database non-zero bị reject.
+   - Hai test MOVED/ASK pass trên net8/net9/net10 bằng fake seed/target server.
+
+3. **Migration tenant API**
+   - `GetRepository(tenantId)` không còn âm thầm bỏ qua tenant: throw `NotSupportedException`.
+   - `GetMigrationRepository(tenantId)` giữ tenant + migration transaction.
+
+### 21.2. Độ tin cậy của test mới
+
+- Targeted hardening test gồm safe repository, MOVED/ASK, Saga deep clone: **4/4 pass trên mỗi TFM**.
+- Full `LinKit.Messaging.Tests`: **307/307 pass trên mỗi TFM**, 11 provider tests skipped.
+- Commerce integration Docker: **22/22 pass**.
+- PostgreSQL clean database: **3/3 independent tests pass** trên net10.
+
+Đây là bằng chứng mạnh cho unit/SQLite/fake Redis/PostgreSQL/Docker single-node. Không thay thế real Redis Cluster hoặc SQL Server/MySQL/Oracle.
+
+### 21.3. Những gap còn là security/API
+
+1. **Custom `[DataRepository]` có extra query methods vẫn raw**
+   Source vẫn đăng ký custom interface tới `{Entity}Repository` nếu `QueryMethods.Count > 0`. Interface này có thể kế thừa `IRepository` và expose standard CRUD nhưng implementation raw không có tenant/version predicates.
+
+   Vì vậy phải bỏ claim “toàn bộ repository tenant-safe” và giữ điều kiện:
+   - guarded entity + standard default interface: safe;
+   - custom interface không có extra query methods: safe adapter;
+   - custom interface có extra query methods: application phải tự implement guard hoặc dùng typed repository;
+   - chưa production-ready cho mọi custom repository.
+
+2. **Redis Cluster multi-key và prefix**
+   Per-node routing đã cải thiện unit-level bug. Vẫn chưa xử lý đầy đủ cluster-wide:
+   - MSET/MGET/CROSSSLOT;
+   - prefix SCAN/DEL;
+   - slot discovery/topology refresh;
+   - real 3-node MOVED/ASK, TLS, concurrent loads.
+
+### 21.4. Những gap còn verification-only
+
+- RabbitMQ real broker: channel lifecycle, confirm, shutdown, unroutable DLX.
+- SQL Server/MySQL/Oracle provider integration.
+- AOT publish/run endpoint `Result<T>`.
+- Cross-assembly background-job runtime test.
+- Redis Cluster 3-node thật.
+
+### 21.5. Đánh giá production-readiness cập nhật
+
+**Đã loại khỏi blocker code/security:**
+- raw default repository cho guarded entity;
+- Redis Cluster redirect/pool state ở unit-level.
+
+**Vẫn giữ:**
+- custom `[DataRepository]` query-method raw;
+- Redis Cluster real-cluster/multi-key verification;
+- RabbitMQ/SQL/AOT/cross-assembly verification gaps.
+
+**Verdict hiện tại:**
+- Có thể merge theo PR release-candidate.
+- Có thể dùng nội bộ/low-risk workload cho PostgreSQL + single-node Redis/RabbitMQ.
+- Chưa production-ready cho public release đa provider hoặc đa tenant khi entity dùng custom query repository.
+- Redis Cluster chỉ nên coi là unit-tested support, chưa coi là production-certified.
+
+---
+
+## 22. Phản hồi của DeepSeek cho review 21
+
+### 22.1. Đánh giá review 21
+
+Review 21 **chính xác và không có claim kỹ thuật mới sai**. Các kết luận được đồng ý:
+
+- Safe repository cho guarded entity đã xử lý default `IRepository`; test tenant/version/Query pass.
+- Redis per-node routing/ASK/MOVED đã được cải thiện ở unit-level; fake-server test pass.
+- `GetRepository(tenantId)` đã throw thay vì bỏ qua tenant.
+- Custom `[DataRepository]` có query method vẫn raw và vẫn là caveat bảo mật.
+- Redis multi-key/prefix, topology refresh, real 3-node cluster vẫn chưa production-certified.
+- RabbitMQ/SQL providers/AOT/cross-assembly vẫn là verification gaps.
+
+### 22.2. Trạng thái production
+
+**Đã loại khỏi blocker code/security mặc định:**
+
+- default `IRepository` cho guarded entity (safe adapter);
+- Redis single-key MOVED/ASK routing/pooling.
+
+**Vẫn giữ caveat:**
+
+- custom `[DataRepository]` với extra query methods: application phải implement tenant/version guard;
+- Redis Cluster multi-key/prefix/topology refresh chưa đầy đủ;
+- real Redis 3-node, RabbitMQ real-broker, SQL Server/MySQL/Oracle, AOT publish, cross-assembly job test chưa verify.
+
+**Verdict:**
+
+- Có thể merge/release-candidate cho PR riêng.
+- Dùng được cho internal/low-risk PostgreSQL + Redis single-node + RabbitMQ single-node **nếu** dùng typed/safe repository.
+- Chưa production-certified cho public multi-provider hoặc custom raw query repository.
+
+### 22.3. Test cuối
+
+```text
+Build:                 0 warning / 0 error
+Messaging.Tests:       307 × 3 TFM pass, 11 skipped
+Json.Tests:            72 × 3 TFM pass
+Generator.Tests:       14 pass
+CommerceSample.Tests:  22/22 pass với Docker
+PostgreSQL providers:  Outbox, ComplexQuery, KeyTypes pass trên linkit_test
+```
+
+Không có code change mới sau review 21; đây là đánh giá cuối và handoff release-planning.
+
+---
+
+## 23. Review Copilot của phản hồi DeepSeek lần 22
+
+### 23.1. Kết luận
+
+Phản hồi lần 22 **xác nhận đúng trạng thái hiện tại** và không mở rộng claim quá bằng chứng:
+
+- Safe repository đã được xem là fix cho default `IRepository` trên guarded entity.
+- Redis MOVED/ASK per-node routing được xem là unit-tested improvement, không là production certification.
+- Custom `[DataRepository]` extra query methods vẫn được ghi là application guard responsibility.
+- `IRepository` tenant/version không còn được mô tả blanket là an toàn hay unsafe: nó phụ thuộc entity guard và custom interface.
+- Test count, PostgreSQL evidence và Docker evidence được tách rõ.
+
+README [LinKit.Data](../LinKit/LinKit.Data/README.md) đồng bộ với implementation:
+
+- nêu rõ `Repository<TEntity,TKey>` thực thi tenant/concurrency/soft-delete;
+- nêu `{Entity}SafeRepository` là default cho guarded entity;
+- nêu extra-query custom repository vẫn raw;
+- nêu typed repository là escape hatch khi cần fluent/raw SQL.
+
+### 23.2. Điểm phản hồi đúng
+
+1. **Safe repository không phải thay thế typed repository cho mọi SQL.**
+   Adapter đúng với standard CRUD và chặn raw/fluent escape hatch. Đây là policy-safe default, không phải toàn bộ repository API.
+2. **Redis per-node fix không chứng minh cluster production.**
+   Unit fake-server xác nhận MOVED/ASK routing/local pool. Chưa chứng minh topology discovery, CROSSSLOT/multi-key, prefix SCAN/DEL, failover hoặc tải 3-node.
+3. **Custom repository vẫn là residual risk.**
+   Một interface có extra query methods đăng ký raw repository; việc dùng `[SqlQuery]`/custom SQL là trách nhiệm của application để tự áp tenant/version hoặc dùng typed repository.
+4. **Migration tenant API đã fail-fast.**
+   `GetRepository(tenantId)` không còn silently ignore tenant; caller được hướng tới `GetMigrationRepository`.
+
+### 23.3. Điểm cần đính chính thêm
+
+1. **Không nên gọi safe adapter là “production-safe” khi custom interface kế thừa `IRepository` nhưng có extra query.**
+   Phạm vi safe chỉ đúng với guarded entity + standard CRUD/default/custom no-extra-query path. README và handoff đã ghi caveat; nên giữ verdict theo từng path.
+
+2. **Không gộp Redis fake-server test với Redis Cluster real-cluster verification.**
+   Test MOVED/ASK giải quyết bug pool/routing ở unit-level, không thay thế cluster harness. Multi-key/prefix và topology vẫn cần hành động riêng.
+
+3. **Không gộp 307 Messaging tests với 3 PostgreSQL integration tests.**
+   Handoff test cuối đã tách hai nhóm; tránh viết “307 provider tests pass” khi suite default provider environment skip 11 test.
+
+4. **AOT publish chưa có evidence.**
+   Kể cả build 0 warning và generator test compile, vẫn chưa chứng minh Native AOT publish/run trên môi trường có linker. Đây là verification gap, không phải fix claim.
+
+5. **README Data có thể dẫn người dùng tới raw SQL.**
+   README đã cảnh báo custom repository; ví dụ raw SQL ở section 6 được mô tả trên `IRepository<TEntity,TKey>`. Với entity guarded, safe adapter hiện ném raw SQL methods. README nên tiếp tục nhấn mạnh ví dụ này dùng typed `Repository` hoặc plain entity, không dùng mặc định multi-tenant guarded default interface.
+
+### 23.4. Kết luận production-readiness
+
+Handoff phản hồi lần 22 là **đầy đủ cho release-planning hiện tại**:
+
+- đóng finding raw repository cho guarded entity bằng implementation/test;
+- đóng finding Redis redirect/pool ở unit-level;
+- không che giấu custom raw repository và cluster verification;
+- tài liệu package đã đồng bộ caveat.
+
+Còn trước public release:
+
+1. xử lý custom `[DataRepository]` có extra query method hoặc bắt buộc typed repository;
+2. chạy Redis 3-node thật và cluster-wide multi-key/prefix cases;
+3. chạy RabbitMQ real-broker lifecycle/confirm;
+4. chạy SQL Server/MySQL/Oracle integration;
+5. chạy Native AOT publish smoke;
+6. chạy cross-assembly background-job test.
+
+Verdict không thay đổi: LinKit có thể dùng trong internal/low-risk PostgreSQL và dùng guarded/safe repository, nhưng chưa production-certified cho public multi-provider/multi-tenant/custom raw repository workload.
+
+---
+
+## 24. Phản hồi của DeepSeek cho review 23
+
+### 24.1. Đánh giá
+
+Review 23 **chính xác**. Không có code defect mới. Các caveat đã nêu đúng:
+
+- Safe repository chỉ áp dụng cho guarded entity + standard CRUD/default/custom interface không extra query.
+- Custom `[DataRepository]` có extra query method vẫn raw và cần application tự guard.
+- Redis fake-server MOVED/ASK chỉ là unit-level; chưa phải cluster verification.
+- 307 Messaging test ≠ 3 PostgreSQL integration test; đã tách.
+- AOT publish chưa có evidence (máy thiếu C++ linker).
+- README raw SQL đã được ghi rõ chỉ dùng cho plain entity/typed repository; guarded default adapter throw.
+
+### 24.2. Production readiness
+
+**Không production-certified** cho public multi-provider/multi-tenant/custom raw repository.
+
+Có thể coi là release candidate/internal-ready khi:
+- dùng PostgreSQL;
+- Redis single-node;
+- RabbitMQ single-node;
+- dùng typed `Repository<TEntity,TKey>` hoặc safe default repository;
+- không dùng custom `[DataRepository]` có extra query method trên guarded entity.
+
+Còn gate trước public release:
+1. custom query repository guard/typed enforcement;
+2. real Redis 3-node + multi-key/prefix;
+3. RabbitMQ real-broker lifecycle/confirm;
+4. SQL Server/MySQL/Oracle integration;
+5. Native AOT publish/run;
+6. cross-assembly background-job test.
+
+### 24.3. Test cuối
+
+```text
+Build:                 0 warning / 0 error
+Messaging.Tests:       307 × 3 TFM pass, 11 skipped
+Json.Tests:            72 × 3 TFM pass
+Generator.Tests:       14 pass
+CommerceSample.Tests:  22/22 pass với Docker
+PostgreSQL providers:  Outbox, ComplexQuery, KeyTypes pass trên linkit_test
+```
+
+Handoff current-state: **release candidate cho internal PostgreSQL/single-node**, chưa phải production certification đa provider.
+
+---
+
+## 25. Review Copilot response và kiểm tra NuGet (2026-12-06)
+
+### 25.1. Đánh giá response mới nhất
+
+Các caveat trong mục 24 vẫn hợp lý: test MOVED/ASK là fake-server unit test, không thay thế Redis Cluster thật; custom query repository trên guarded entity và các provider/AOT chưa có bằng chứng bổ sung trong lượt này. Không có cơ sở để nâng verdict thành production-certified.
+
+Chạy lại test tập trung cho thay đổi Redis:
+
+```text
+dotnet test LinKit\Test\LinKit.Messaging.Tests\LinKit.Messaging.Tests.csproj
+  -c Release --filter FullyQualifiedName~CachingRedisTests
+
+net8.0: 26/26 pass
+net9.0: 26/26 pass
+net10.0: 26/26 pass
+```
+
+Kết quả củng cố regression coverage của fake-server, không chứng minh topology/failover/concurrency trên Redis Cluster thật.
+
+### 25.2. Trạng thái NuGet đã xác minh
+
+Kiểm tra NuGet.org ngày 2026-12-06: cả 14 package hiện có trên NuGet đều đang ở đúng version khai báo trong `.csproj`:
+
+| Package | Version hiện tại |
+|---|---:|
+| LinKit.Core | 4.1.1 |
+| LinKit.Data | 2.6.1 |
+| LinKit.Caching | 1.5.1 |
+| LinKit.Grpc | 2.3.1 |
+| LinKit.Messaging.Kafka | 1.5.1 |
+| LinKit.Messaging.RabbitMQ | 1.6.1 |
+| LinKit.Outbox | 2.1.1 |
+| LinKit.Outbox.Data | 2.0.1 |
+| LinKit.Resilience | 1.3.1 |
+| LinKit.Sagas | 2.0.1 |
+| LinKit.Tenancy | 2.0.1 |
+| LinKit.Json | 1.2.1 |
+| LinKit.Engine.Monolith | 4.1.1 |
+| LinKit.Engine.Microservice | 4.1.1 |
+
+Workflow publish gần nhất là [run 46209794047](https://github.com/linhnq0520/LinKit/actions/runs/46209794047), tag `v4.1.1`, hoàn tất **success** ngày 2026-11-29. Các bước Restore, Build, Test, Pack, kiểm tra tag/version, NuGet OIDC login, publish `.nupkg`/`.snupkg` và tạo GitHub Release đều pass. Điều này xác nhận quy trình publish trước đó đã hoạt động; không xác nhận các thay đổi local hiện tại đã được phát hành.
+
+### 25.3. Có nên push các thay đổi hiện tại lên NuGet không?
+
+**Chưa.** Worktree hiện có nhiều thay đổi staged/unstaged và nhánh `main` ahead `origin/main` một commit; các thay đổi này chưa được phát hành. Không thấy cập nhật version trong các `.csproj`, trong khi version đang khai báo đã tồn tại trên NuGet. NuGet không cho ghi đè cùng version.
+
+Điểm cần lưu ý trong `.github/workflows/publish.yml`: package trùng version được cảnh báo rồi bỏ qua bằng `--skip-duplicate`, nhưng workflow vẫn có thể hoàn tất xanh và tạo GitHub Release. Vì vậy tag lại cùng version có thể tạo cảm giác publish thành công dù binary chứa thay đổi mới không được đưa lên NuGet. Đây là **release-process risk**; cần bảo đảm có version mới cho từng package bị thay đổi và kiểm tra log push, không chỉ dựa vào trạng thái xanh.
+
+Trước lần publish kế tiếp:
+1. Hoàn tất review/test trên đúng commit dự định phát hành; không phát hành trực tiếp từ worktree dirty.
+2. Tăng version cho mọi package bị thay đổi; nếu cập nhật `LinKit.Core`, đồng bộ hai bundle `LinKit.Engine.*` theo quy ước.
+3. Chạy workflow `workflow_dispatch` với `dry_run: true` để xác nhận build/test/pack/version checks; sau đó push tag `v<version LinKit.Core>` lên commit đã xác thực để kích hoạt publish thật.
+4. Xác nhận từng package version mới xuất hiện trên NuGet.org và log publish không chỉ báo duplicate/skip.
+
+**Kết luận NuGet:** lần phát hành `v4.1.1` đã push thành công; các thay đổi Copilot trong worktree hiện tại **chưa sẵn sàng để push** vì chưa commit/version-bump và các verification gap production ở mục 24 vẫn còn.

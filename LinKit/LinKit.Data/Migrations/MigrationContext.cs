@@ -183,7 +183,18 @@ public sealed class MigrationContext : IMigrationContext
 
     /// <inheritdoc/>
     public IRepository<TEntity, TId> GetRepository<TEntity, TId>(string? tenantId)
-        where TEntity : class => Services.GetRequiredService<IRepository<TEntity, TId>>();
+        where TEntity : class
+    {
+        // The DI adapter does not accept a tenant override. Silently ignoring it would look like isolation while
+        // writing as the ambient tenant, so fail explicitly and point at the transactional migration repository.
+        if (!string.IsNullOrWhiteSpace(tenantId))
+            throw new NotSupportedException(
+                "GetRepository(tenantId) cannot bind a tenant. Use GetMigrationRepository<TEntity,TId>(tenantId) for a "
+                    + "repository bound to the migration connection/transaction and the requested tenant."
+            );
+
+        return Services.GetRequiredService<IRepository<TEntity, TId>>();
+    }
 
     /// <inheritdoc/>
     public Repository<TEntity, TId> GetMigrationRepository<TEntity, TId>(string? tenantId = null)

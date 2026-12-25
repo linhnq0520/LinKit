@@ -267,6 +267,53 @@ public sealed class CachingRedisTests
     }
 
     [Fact]
+    public async Task Resp2_ClusterRedirectUsesTheTargetNodePool()
+    {
+        using var target = new FakeRedisServer();
+        target.Seed("app:key", Encoding.UTF8.GetBytes("moved"));
+        using var seed = new FakeRedisServer
+        {
+            GetRedirect = $"MOVED 0 127.0.0.1:{target.Port}",
+        };
+        using var client = new Resp2RedisClient(
+            new LinKitRedisOptions
+            {
+                Host = "127.0.0.1",
+                Port = seed.Port,
+                ClusterMode = true,
+            }
+        );
+
+        byte[]? value = await client.GetBytesAsync("app:key");
+
+        Assert.Equal("moved", Encoding.UTF8.GetString(value!));
+        Assert.True(target.ContainsKey("app:key"));
+    }
+
+    [Fact]
+    public async Task Resp2_ClusterAskUsesTargetNodeAfterAsking()
+    {
+        using var target = new FakeRedisServer();
+        target.Seed("app:key", Encoding.UTF8.GetBytes("asked"));
+        using var seed = new FakeRedisServer
+        {
+            GetRedirect = $"ASK 0 127.0.0.1:{target.Port}",
+        };
+        using var client = new Resp2RedisClient(
+            new LinKitRedisOptions
+            {
+                Host = "127.0.0.1",
+                Port = seed.Port,
+                ClusterMode = true,
+            }
+        );
+
+        byte[]? value = await client.GetBytesAsync("app:key");
+
+        Assert.Equal("asked", Encoding.UTF8.GetString(value!));
+    }
+
+    [Fact]
     public async Task Resp2_SetGetDeleteRoundtrip()
     {
         using var server = new FakeRedisServer();
@@ -599,6 +646,8 @@ public sealed class CachingRedisTests
 
         public bool ContainsKey(string key) => TryRead(key, out _);
 
+        public void Seed(string key, byte[] value) => _store[key] = value;
+
         public FakeRedisServer()
         {
             _listener = new TcpListener(IPAddress.Loopback, 0);
@@ -692,6 +741,8 @@ public sealed class CachingRedisTests
                     return Ascii(SelectError is null ? "+OK\r\n" : $"-{SelectError}\r\n");
                 case "PING":
                     return Ascii("+PONG\r\n");
+                case "ASKING":
+                    return Ascii("+OK\r\n");
                 case "GET":
                 {
                     if (GetRedirect is not null)

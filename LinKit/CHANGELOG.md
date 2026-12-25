@@ -7,6 +7,63 @@ stays the `<Version>` element in each package's `.csproj`; this file records wha
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Release v4.2.0 - 2026-12-25
+
+Hardening and performance release across the runtime packages. `LinKit.Core` and both `LinKit.Engine.*`
+bundles move to 4.2.0; the other packages take a minor bump each.
+
+| Package | Version |
+| --- | --- |
+| LinKit.Core, LinKit.Engine.Monolith, LinKit.Engine.Microservice | 4.2.0 |
+| LinKit.Data | 2.7.0 |
+| LinKit.Caching | 1.6.0 |
+| LinKit.Outbox | 2.2.0 |
+| LinKit.Outbox.Data | 2.1.0 |
+| LinKit.Resilience | 1.4.0 |
+| LinKit.Sagas | 2.1.0 |
+| LinKit.Tenancy | 2.1.0 |
+| LinKit.Grpc | 2.4.0 |
+| LinKit.Json | 1.3.0 |
+| LinKit.Messaging.Kafka | 1.6.0 |
+| LinKit.Messaging.RabbitMQ | 1.7.0 |
+| LinKit.AI | 1.0.0 (first release, see below) |
+
+### Added
+
+- Data: fluent joins up to four tables (`JoinedQuery3`/`JoinedQuery4`), `GroupBy`/`Having`/`WhereExists`, migration
+  repositories bound to the migration transaction.
+- Generator: class-level `[ApiRouteGroup]`, `[CqrsContext]` assembly-wide handler discovery.
+- Outbox: lease fencing through `LockOwner` and `OutboxLeaseLostException`, retention purge, jitter and byte-level
+  handoff to the broker.
+- gRPC: `LinKitGrpcOptions` (`MaxChannels`, `ConfigureChannel`), trailer error code mapping.
+- Kafka/RabbitMQ: new tunables, consumer supervision and publisher confirms for retry/dead-letter publishes.
+
+### Changed
+
+- Caching: bounded eviction, socket cap, idle PING, found-based lookups and single-flight invalidation races.
+- Resilience: one breaker failure per operation, generation-aware outcomes, capped jitter and `RetryAfter`.
+- Sagas: detached copies from the in-memory repository, optimistic concurrency.
+- Tenancy: missing tenant no longer creates an empty scope; header validation.
+- Json: bounded path cache and `JsonNode` buffer conversion.
+- Build: per-package coverage floors, package validation baseline hook, generator driver tests.
+
+## LinKit.AI 1.0.0 - 2026-12-24
+
+First release of the provider-agnostic AI package.
+
+### Added
+
+- `IAiChatClient`, `IAiEmbeddingGenerator`, `IAiTool`, `IAiToolCatalog`, `IAiAgent`, `ILocalAiPlanner` contracts.
+- `AiAgent` tool-calling loop with allowlisted tools, result truncation, error-as-result handling, accumulated usage
+  and per-call trace (`name`, `arguments`, `result`, `succeeded`, `durationMs`).
+- `OpenAiCompatibleChatClient` and `OpenAiCompatibleEmbeddingGenerator` for OpenAI, DeepSeek, Ollama, LM Studio,
+  vLLM and similar endpoints, serialized through the source-generated `AiJsonContext`.
+- `LocalChatClient` offline deterministic provider, `HashingEmbeddingGenerator` (diacritic-folding unigram/bigram
+  vectors) and `InMemoryVectorIndex` with cosine search.
+- `AddLinKitAi` registration for clients, embeddings, vector index, tool catalog and agent.
+- Multi-target `net8.0`, `net9.0`, `net10.0` with XML documentation, README and xUnit tests covering providers,
+  agent loop, local planner, embeddings/index and DI registration.
+
 ## 4.1.1 - 2026-11-28
 
 Patch release for the CQRS pipeline generator. `LinKit.Core` packs the generator, so the fix ships

@@ -3409,9 +3409,11 @@ public class DataGenerator : IIncrementalGenerator
                     r.EntityFullName == entity.FullName
                 );
                 bool customHasQueries = customInterface?.QueryMethods.Count > 0;
+                // {Entity}Repository already honours [SoftDelete] across CRUD, paging, Query() and AsQueryable().
+                // Route entities with [MultiTenant] or [ConcurrencyCheck] through {Entity}SafeRepository so tenant
+                // isolation and optimistic concurrency cannot be bypassed.
                 bool needsSafeRepository =
                     !string.IsNullOrEmpty(entity.TenantColumn)
-                    || !string.IsNullOrEmpty(entity.SoftDeleteColumn)
                     || entity.Properties.Any(property => property.IsConcurrencyCheck);
                 string defaultRepository = needsSafeRepository
                     ? safeRepositoryType

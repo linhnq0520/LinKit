@@ -56,9 +56,12 @@ public static class LinKitMessageJson
             options.TypeInfoResolverChain.Add(r);
         AddReflectionFallbackIfAvailable(options);
 
-        // Freeze before publishing: a read-only instance keeps System.Text.Json's type-info cache and prevents a
-        // consumer from mutating options that other threads are already serializing with.
-        options.MakeReadOnly();
+        // Freeze before publishing when a resolver is present: a read-only instance keeps System.Text.Json's
+        // type-info cache and prevents concurrent mutation. Under Native AOT (reflection disabled), the initial
+        // options created before the first AddContext(...) call has no resolver yet, and MakeReadOnly() throws
+        // InvalidOperationException without one.
+        if (options.TypeInfoResolverChain.Count > 0)
+            options.MakeReadOnly();
         return options;
     }
 

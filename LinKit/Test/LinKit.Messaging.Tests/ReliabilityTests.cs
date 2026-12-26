@@ -600,7 +600,9 @@ public sealed class ReliabilityTests
             .Range(0, 50)
             .Select(_ => Task.Run(() => cache.GetOrCreateAsync("shared", Factory).AsTask()))
             .ToArray();
-        await Task.Delay(50);
+        // Wait for the first caller to enter the factory, then give the thread pool enough time to start all
+        // queued callers before releasing the fault; otherwise a late caller starts a second flight after the first.
+        await Task.Delay(500);
         release.SetResult();
 
         foreach (var caller in callers)

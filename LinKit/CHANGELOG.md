@@ -7,6 +7,26 @@ stays the `<Version>` element in each package's `.csproj`; this file records wha
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Release v4.2.1 - 2026-12-26
+
+Patch release so the monolith/microservice bundles carry the new caching lock helpers and the AI streaming
+release. `LinKit.Core` and both `LinKit.Engine.*` bundles move to 4.2.1; no public API changed in Core or the
+bundles themselves.
+
+| Package | Version |
+| --- | --- |
+| LinKit.Core, LinKit.Engine.Monolith, LinKit.Engine.Microservice | 4.2.1 |
+| LinKit.Caching | 1.7.0 |
+| LinKit.AI | 1.1.0 |
+
+### Added
+
+- Caching 1.7.0: `Resp2RedisClient.SetIfNotExistsAsync` (atomic `SET key value PX ttl NX`) and
+  `CompareAndDeleteAsync` (Lua compare-and-delete) for distributed locks, leader election and safe lock release.
+- AI 1.1.0: `IAiChatClient.CompleteStreamingAsync` and `AiAgentRequest.OnToken`; `OpenAiCompatibleChatClient`
+  parses OpenAI-compatible SSE `stream: true` content deltas and tool-call fragments while local/custom clients
+  keep deterministic chunked streaming fallback.
+
 ## Release v4.2.0 - 2026-12-25
 
 Hardening and performance release across the runtime packages. `LinKit.Core` and both `LinKit.Engine.*`

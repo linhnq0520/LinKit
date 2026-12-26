@@ -2,10 +2,10 @@
   <PropertyGroup>
     <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <PackageId>LinKit.AI</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Description>Provider-agnostic AI building blocks for LinKit: chat completions, tool-calling agent loop, embeddings, vector index and an offline deterministic provider.</Description>
     <PackageTags>linkit;ai;llm;agent;tool-calling;rag;embeddings;openai;aot</PackageTags>
-    <PackageReleaseNotes>v1.0.0: first release. Adds IAiChatClient, IAiEmbeddingGenerator, IAiTool, IAiAgent tool-calling loop, ILocalAiPlanner, OpenAI-compatible chat/embedding clients, deterministic hashing embeddings, in-memory vector index and AddLinKitAi DI registration. Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
+    <PackageReleaseNotes>v1.1.0: adds true provider SSE token streaming through IAiChatClient.CompleteStreamingAsync and AiAgentRequest.OnToken, with OpenAI-compatible stream: true delta and tool-call fragment parsing; local/custom clients keep deterministic chunked fallback. Full documentation &amp; release notes: https://quoclinh.id.vn/docs/linkit</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

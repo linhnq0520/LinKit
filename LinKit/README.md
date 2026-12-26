@@ -94,14 +94,14 @@ Packages follow independent semantic versions. Current project versions are:
 
 | Package                  | Version | Package                      | Version |
 | ------------------------ | ------: | ---------------------------- | ------: |
-| `LinKit.Core`            |   4.1.1 | `LinKit.Data`                |   2.6.1 |
-| `LinKit.Grpc`            |   2.3.1 | `LinKit.Json`                |   1.2.1 |
-| `LinKit.Messaging.Kafka` |   1.5.1 | `LinKit.Messaging.RabbitMQ`  |   1.6.1 |
-| `LinKit.Outbox`          |   2.1.1 | `LinKit.Outbox.Data`         |   2.0.1 |
-| `LinKit.Caching`         |   1.5.1 | `LinKit.Resilience`          |   1.3.1 |
-| `LinKit.Tenancy`         |   2.0.1 | `LinKit.Sagas`               |   2.0.1 |
-| `LinKit.AI`              |   1.0.0 |                              |         |
-| `LinKit.Engine.Monolith` |   4.1.1 | `LinKit.Engine.Microservice` |   4.1.1 |
+| `LinKit.Core`            |   4.2.1 | `LinKit.Data`                |   2.7.0 |
+| `LinKit.Grpc`            |   2.4.0 | `LinKit.Json`                |   1.3.0 |
+| `LinKit.Messaging.Kafka` |   1.6.0 | `LinKit.Messaging.RabbitMQ`  |   1.7.0 |
+| `LinKit.Outbox`          |   2.2.0 | `LinKit.Outbox.Data`         |   2.1.0 |
+| `LinKit.Caching`         |   1.7.0 | `LinKit.Resilience`          |   1.4.0 |
+| `LinKit.Tenancy`         |   2.1.0 | `LinKit.Sagas`               |   2.1.0 |
+| `LinKit.AI`              |   1.1.0 |                              |         |
+| `LinKit.Engine.Monolith` |   4.2.1 | `LinKit.Engine.Microservice` |   4.2.1 |
 
 `LinKit.Engine.Monolith` and `LinKit.Engine.Microservice` are the only packages that do not version independently: both track the `LinKit.Core` version in the same commit, so a bundle version names exactly one release line.
 
